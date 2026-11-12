@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PADI UMKM Procurement PDF Generator</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-icon">P</div>
+    <div>
+      <h1>PENGADAAN LANGSUNG VIA PADI UMKM</h1>
+      <!-- Tulisan deskripsi sudah dihapus dari sini -->
+    </div>
+  </div>
+  <span class="privacy">CLIENT-SIDE • NO STORAGE</span>
+</header>
+
+<main class="container">
+  <div class="steps" id="steps"></div>
+
+  <!-- Class mode-input kini di-handle secara elegan di style.css agar berada di tengah dan proporsional -->
+  <div class="layout mode-input" id="mainLayout">
+    
+    <!-- ================= BAGIAN KIRI (FORM INPUT) ================= -->
+    <div class="form-column">
+      <section class="card">
+        <div class="section-heading"><span>✓</span><h2>JENIS PENGADAAN</h2></div>
+        <div class="segmented">
+          <button type="button" id="repeatBtn">REPEAT ORDER</button>
+          <button type="button" id="nonRepeatBtn" class="active">TIDAK REPEAT ORDER</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="section-heading"><span>1</span><h2>PERMINTAAN REQUISITION</h2></div>
+        <div class="section-toolbar">
+          <button type="button" id="addItemBtn" class="small-btn">＋ TAMBAH BARANG / NO PR</button>
+        </div>
+        <div id="requisitionRows"></div>
+      </section>
+
+      <section class="card">
+        <div class="section-heading"><span>2</span><h2>HISTORY PO</h2></div>
+        <div id="historyUpload"></div>
+      </section>
+
+      <section class="card">
+        <div class="section-heading"><span>3</span><h2>PESERTA</h2></div>
+        <div class="segmented">
+          <button type="button" id="participantNameBtn" class="active">TULIS NAMA PESERTA</button>
+          <button type="button" id="participantImageBtn">UPLOAD GAMBAR PESERTA</button>
+        </div>
+        <div id="participantArea" class="top-gap"></div>
+      </section>
+
+      <section class="card">
+        <div class="section-heading"><span>4</span><h2>REKAP HARGA</h2></div>
+        <div id="priceRows" class="price-rows top-gap"></div>
+      </section>
+
+      <section class="card">
+        <div class="section-heading"><span>5</span><h2>KESIMPULAN</h2></div>
+        <div class="table-scroll"><table id="conclusionTable"></table></div>
+      </section>
+
+      <section class="card">
+        <div class="section-heading"><span>6</span><h2>DATA PRODUK DAN LINK PADI</h2></div>
+        <div class="grid">
+          <label>Tanggal Screenshot *<input id="padiDate" type="date"></label>
+          <label>Link PADI *<input id="padiLink" type="url" placeholder="https://padiumkm.id/product/..."></label>
+        </div>
+        <div id="padiUpload" class="top-gap"></div>
+      </section>
+
+      <section class="card">
+        <div class="section-heading"><span>✓</span><h2>APPROVAL & EKSPOR</h2></div>
+        <div class="grid two">
+          <label>Nama Manager *<input id="manager" placeholder="Nama Manager"></label>
+          <label>Nama Buyer *<input id="buyer" placeholder="Nama Buyer"></label>
+        </div>
+        <div class="grid two top-gap">
+          <div id="managerSignature"></div>
+          <div id="buyerSignature"></div>
+        </div>
+        
+        <!-- TAMBAHAN: Input untuk nama file PDF -->
+        <div class="grid top-gap" style="grid-template-columns: 1fr; margin-top: 24px; padding-top: 16px; border-top: 1px dashed var(--line);">
+          <label>Nama File PDF Output (Opsional)
+            <input id="customFileName" type="text" placeholder="Cth: Dokumen_Pengadaan_Agustus (tanpa .pdf)">
+          </label>
+        </div>
+      </section>
+
+      <div class="actions">
+        <button id="resetBtn" class="secondary">↻ RESET</button>
+        <button id="previewBtn" class="outline">◉ PREVIEW PDF</button>
+        <button id="downloadBtn" class="primary">↓ GENERATE & DOWNLOAD PDF</button>
+      </div>
+      <div id="errors" class="errors hidden"></div>
+    </div>
+
+    <!-- ================= BAGIAN KANAN (PREVIEW PDF) ================= -->
+    <aside class="preview-column" id="previewColumn" style="display: none;">
+      <div class="preview-title">
+        <span>▣</span><b>PDF PREVIEW</b>
+        <span id="previewStatus" style="margin-left: auto; margin-right: 10px;"></span>
+        <button type="button" id="closePreviewBtn" style="background: #fef2f2; color: #dc2626; border: none; padding: 6px 10px; border-radius: 4px; font-size: 10px; font-weight: 700; cursor: pointer;" title="Tutup Preview">TUTUP ✕</button>
+      </div>
+      
+      <div class="paper-wrap">
+        <iframe id="pdfPreview" title="Live PDF Preview"></iframe>
+      </div>
+      <p class="preview-note">A4 Portrait • Preview menggunakan generator PDF yang sama dengan file download.</p>
+    </aside>
+
+  </div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
