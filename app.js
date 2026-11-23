@@ -189,6 +189,23 @@ function getWinner(it, vendors) {
   };
 }
 
+// Repeat Order hanya memiliki satu vendor. Gunakan vendor pertama secara eksplisit
+// agar penentuan pemenang/warna konsisten di tabel web, preview, dan PDF.
+function getDisplayWinner(it, vendors, procurementType) {
+  if (procurementType === "repeat") {
+    const price = num((it.prices || [])[0]);
+    return {
+      index: 0,
+      price,
+      name: (vendors || [])[0] || "",
+      isTie: false,
+      tiedNames: price > 0 ? [((vendors || [])[0] || "Vendor 1")] : [],
+      tiedIndices: price > 0 ? [0] : []
+    };
+  }
+  return getWinner(it, vendors);
+}
+
 // NAVIGASI SIDEBAR (KLIK UNTUK SCROLL + AUTO-HIGHLIGHT SAAT SCROLL)
 function renderSteps() {
   const names = [
@@ -573,7 +590,8 @@ function renderParticipant() {
 
 // Area paste besar + tombol kecil untuk pilih file dari laptop
 function uploadMarkup(id, label, data) {
-  if (data) return `<div class="image-preview"><img src="${data}" alt="${esc(label)}"><button class="remove-image" type="button" onclick="removeImage('${id}')">Hapus</button></div>`;
+  // Area TTD tetap dapat menerima Ctrl+V meskipun gambar sebelumnya sudah terpasang.
+  if (data) return `<div class="image-preview paste-target" id="${id}" tabindex="0" title="Klik area ini lalu tekan CTRL+V untuk mengganti gambar"><img src="${data}" alt="${esc(label)}"><div><small>Klik area ini lalu CTRL+V untuk mengganti gambar</small></div><button class="remove-image" type="button" onclick="removeImage('${id}')">Hapus</button></div>`;
 
   return `<div class="upload paste-target" id="${id}" tabindex="0" title="Klik area ini lalu tekan CTRL+V untuk Paste gambar">
              <div class="paste-area">
@@ -635,6 +653,11 @@ function bindUpload(containerId, callback) {
     });
   }
 
+  // Klik area (termasuk area preview TTD) menjadikannya target paste aktif.
+  el.addEventListener("click", () => {
+    activeUploadBoxId = containerId;
+    if (document.activeElement !== el) el.focus();
+  });
   el.addEventListener("focus", () => {
     activeUploadBoxId = containerId;
     el.style.borderColor = "var(--primary)";
@@ -651,12 +674,14 @@ function bindUpload(containerId, callback) {
 
 document.addEventListener("paste", function (e) {
   if (!activeUploadBoxId) return;
-  const items = (e.clipboardData || e.originalEvent.clipboardData).items;
+  const clipboard = e.clipboardData || (e.originalEvent && e.originalEvent.clipboardData);
+  const items = clipboard && clipboard.items;
+  if (!items) return;
   let imageFile = null;
 
-  for (let index in items) {
-    let item = items[index];
-    if (item.kind === 'file' && item.type.startsWith('image/')) {
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index];
+    if (item.kind === "file" && item.type && item.type.startsWith("image/")) {
       imageFile = item.getAsFile();
       break;
     }
@@ -974,7 +999,7 @@ function renderRequisition() {
 
 function updatePriceUI() {
   state.items.forEach((it, i) => {
-    let winnerInfo = getWinner(it, state.vendors);
+    let winnerInfo = getDisplayWinner(it, state.vendors, state.procurementType);
     let valPrice = num(it.valuationPrice);
 
     state.vendors.forEach((v, vIdx) => {
@@ -1059,7 +1084,7 @@ function renderPriceRows() {
        `;
     }
 
-    let winnerInfo = getWinner(it, state.vendors);
+    let winnerInfo = getDisplayWinner(it, state.vendors, state.procurementType);
     let valPrice = num(it.valuationPrice);
 
     let vendorCells = state.vendors.map((v, vIdx) => {
@@ -1068,6 +1093,8 @@ function renderPriceRows() {
       let isWinner = (vIdx === winnerInfo.index && price > 0);
       let bg = "";
 
+      // Harga vendor pemenang dibandingkan dengan Valuation Price pada
+      // kedua jenis pengadaan, termasuk Repeat Order.
       if (isWinner) {
         bg = price > valPrice ? "background:#fef08a; font-weight:700;" : "background:#bbf7d0; font-weight:700;";
       }
@@ -1219,7 +1246,7 @@ function sync() {
 
     const rows = state.items.map((it, i) => {
       const q = num(it.qty), valuation = num(it.valuationPrice);
-      const winner = getWinner(it, state.vendors);
+      const winner = getDisplayWinner(it, state.vendors, state.procurementType);
       const unit = winner.price;
       const totalExcl = q * unit, totalIncl = totalExcl + (totalExcl * tax / 100);
       const savingUnit = valuation - unit;
@@ -1302,15 +1329,25 @@ function sync() {
 
       let autoNoteDiv = document.getElementById("autoNoteBox");
       if (autoNoteDiv) {
-        let hasEnteredPrice = state.items.some(it => it.prices.some(p => num(p) > 0));
+        // Catatan hanya menampilkan warna yang benar-benar muncul pada
+        // sel harga vendor pemenang di tabel Rekap Harga.
+        let hasGreen = false;
+        let hasYellow = false;
+        state.items.forEach(it => {
+          const winner = getDisplayWinner(it, state.vendors, state.procurementType);
+          if (!winner.price) return;
+          if (winner.price > num(it.valuationPrice)) hasYellow = true;
+          else hasGreen = true;
+        });
 
-        if (hasEnteredPrice) {
-          autoNoteDiv.innerHTML = `<div style="font-size: 11.5px; color: var(--ink); margin-top: 16px; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-left: 4px solid #10b981; border-radius: 4px;">
+        const noteItems = [];
+        if (hasGreen) noteItems.push(`<li><span style="display:inline-block; width:10px; height:10px; background:#bbf7d0; border:1px solid #86efac; border-radius:2px; margin-right:4px;"></span><b>Hijau:</b> Harga pemenang sama dengan atau di bawah Valuation Price / Nilai PR.</li>`);
+        if (hasYellow) noteItems.push(`<li><span style="display:inline-block; width:10px; height:10px; background:#fef08a; border:1px solid #fde047; border-radius:2px; margin-right:4px;"></span><b>Kuning:</b> Harga pemenang di atas Valuation Price / Nilai PR.</li>`);
+
+        if (noteItems.length) {
+          autoNoteDiv.innerHTML = `<div style="font-size: 11.5px; color: var(--ink); margin-top: 16px; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-left: 4px solid #9ca3af; border-radius: 4px;">
             <b style="display:block; margin-bottom:6px;">Catatan Warna Rekap Harga:</b>
-            <ul style="margin-left: 20px; color: var(--muted); font-style: normal; gap: 4px; display: flex; flex-direction: column;">
-              <li><span style="display:inline-block; width:10px; height:10px; background:#bbf7d0; border:1px solid #86efac; border-radius:2px; margin-right:4px;"></span><b>Hijau:</b> Harga pemenang sama dengan atau di bawah Harga PR.</li>
-              <li><span style="display:inline-block; width:10px; height:10px; background:#fef08a; border:1px solid #fde047; border-radius:2px; margin-right:4px;"></span><b>Kuning:</b> Harga pemenang di atas Harga PR.</li>
-            </ul>
+            <ul style="margin-left: 20px; color: var(--muted); font-style: normal; gap: 4px; display: flex; flex-direction: column;">${noteItems.join("")}</ul>
           </div>`;
           autoNoteDiv.style.display = "block";
         } else {
@@ -1861,11 +1898,12 @@ async function buildPdf(data) {
 
   y = sectionTitle(doc, "4. REKAP HARGA", y);
 
-  let maxVendorsPerTable = forceLandscape ? 4 : 2;
+  // Repeat Order hanya memiliki satu vendor, jadi jangan menambahkan kolom vendor kosong.
+  let maxVendorsPerTable = isRepeatOrder ? 1 : (forceLandscape ? 4 : 2);
   let chunks = [];
   for (let c = 0; c < data.vendors.length; c += maxVendorsPerTable) {
     let vendorSlice = data.vendors.slice(c, c + maxVendorsPerTable);
-    if (vendorSlice.length > 0 && vendorSlice.length < maxVendorsPerTable) {
+    if (!isRepeatOrder && vendorSlice.length > 0 && vendorSlice.length < maxVendorsPerTable) {
       let deficit = maxVendorsPerTable - vendorSlice.length;
       for (let i = 0; i < deficit; i++) {
         vendorSlice.push("");
@@ -1875,26 +1913,39 @@ async function buildPdf(data) {
   }
   if (chunks.length === 0) {
     let emptyList = [""];
-    if (forceLandscape) {
-      while (emptyList.length < 4) emptyList.push("");
-    } else {
-      while (emptyList.length < 2) emptyList.push("");
+    if (!isRepeatOrder) {
+      if (forceLandscape) {
+        while (emptyList.length < 4) emptyList.push("");
+      } else {
+        while (emptyList.length < 2) emptyList.push("");
+      }
     }
     chunks.push({ list: emptyList, start: 0 });
   }
 
-  // Tinggi kotak catatan dihitung lebih dulu agar tabel terakhir bisa dipindah bersama catatannya
+  // Tentukan catatan warna dari harga pemenang yang benar-benar tampil di tabel.
+  let hasGreenPdf = false;
+  let hasYellowPdf = false;
+  data.items.forEach(it => {
+    const winnerInfo = getDisplayWinner(it, data.vendors, data.procurementType);
+    const winnerPrice = num(it.prices[winnerInfo.index]);
+    if (winnerPrice <= 0) return;
+    if (winnerPrice > num(it.valuationPrice)) hasYellowPdf = true;
+    else hasGreenPdf = true;
+  });
+
+  // Tinggi kotak catatan dihitung sesuai jumlah keterangan warna yang akan dicetak.
   let noteBoxH = 0;
   {
-    const hasWin = data.items.some(it => num(it.prices[getWinner(it, data.vendors).index]) > 0);
+    const hasColorNote = hasGreenPdf || hasYellowPdf;
     const mNote = data.buyerNote ? data.buyerNote.trim() : "";
-    if (hasWin || mNote) {
+    if (hasColorNote || mNote) {
       doc.setFont("helvetica", "normal"); doc.setFontSize(8.5);
       const mw = forceLandscape ? 277 : 192;
-      let lineCount = 1 + (hasWin ? [
-        "• Warna hijau pada Rekap Harga berarti harga pemenang sama dengan atau di bawah Harga PR.",
-        "• Warna kuning pada Rekap Harga berarti harga pemenang di atas Harga PR."
-      ].reduce((a, t) => a + doc.splitTextToSize(t, mw - 6).length, 0) : 0);
+      const colorNotes = [];
+      if (hasGreenPdf) colorNotes.push("• Warna hijau pada Rekap Harga berarti harga pemenang sama dengan atau di bawah Harga PR.");
+      if (hasYellowPdf) colorNotes.push("• Warna kuning pada Rekap Harga berarti harga pemenang di atas Harga PR.");
+      let lineCount = 1 + colorNotes.reduce((a, t) => a + doc.splitTextToSize(t, mw - 6).length, 0);
       if (mNote) mNote.split("\n").forEach(l => { if (l.trim()) lineCount += doc.splitTextToSize("• " + l.trim(), mw - 6).length; });
       noteBoxH = lineCount * 4.5 + 6;
     }
@@ -1928,7 +1979,7 @@ async function buildPdf(data) {
     const rekapBody = [];
 
     data.items.forEach((it) => {
-      let winnerInfo = getWinner(it, data.vendors);
+      let winnerInfo = getDisplayWinner(it, data.vendors, data.procurementType);
       let valPrice = num(it.valuationPrice);
 
       let row = [
@@ -1968,10 +2019,12 @@ async function buildPdf(data) {
           let totalStyle = { halign: 'center' };
 
           if (isWinner) {
-            let winColor = p > valPrice ? "#fef08a" : "#bbf7d0";
-            cellStyle.fillColor = winColor;
+            // jsPDF-AutoTable membutuhkan warna RGB (array), bukan string HEX.
+            // Samakan warna sel PDF dengan warna tabel pada halaman web.
+            let winColor = p > valPrice ? [254, 240, 138] : [187, 247, 208];
+            cellStyle.fillColor = [...winColor];
             cellStyle.fontStyle = 'bold';
-            totalStyle.fillColor = winColor;
+            totalStyle.fillColor = [...winColor];
             totalStyle.fontStyle = 'bold';
           }
 
@@ -1997,6 +2050,22 @@ async function buildPdf(data) {
       body: rekapBody,
       headStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: "bold", halign: "center", valign: "middle", lineColor: [0, 0, 0], lineWidth: .18, fontSize: rekapHeadFontSize },
       bodyStyles: { valign: "middle", lineColor: [0, 0, 0], lineWidth: .18, textColor: [0, 0, 0], minCellHeight: 8, fontSize: rekapFontSize },
+      // Penguat pewarnaan saat AutoTable memproses baris PDF, termasuk Repeat Order.
+      didParseCell: function (hook) {
+        if (hook.section !== "body") return;
+        const item = data.items[hook.row.index];
+        if (!item) return;
+        const win = getDisplayWinner(item, data.vendors, data.procurementType);
+        const vendorStartCol = 10; // 7 kolom utama + 3 kolom LAST PO
+        const vendorCol = hook.column.index;
+        const localVendorIndex = Math.floor((vendorCol - vendorStartCol) / 2);
+        const actualVendorIndex = chunk.start + localVendorIndex;
+        if (vendorCol < vendorStartCol || localVendorIndex >= chunk.list.length) return;
+        if (actualVendorIndex !== win.index || !(win.price > 0)) return;
+        const fill = win.price > num(item.valuationPrice) ? [254, 240, 138] : [187, 247, 208];
+        hook.cell.styles.fillColor = [...fill];
+        hook.cell.styles.fontStyle = "bold";
+      }
     };
 
     if (chunkIdx > 0) {
@@ -2021,19 +2090,17 @@ async function buildPdf(data) {
   });
 
   // ================= CATATAN DI BAWAH REKAP HARGA (Tercetak di PDF) =================
-  let hasWinnerPdf = data.items.some(it => {
-    let winnerInfo = getWinner(it, data.vendors);
-    return num(it.prices[winnerInfo.index]) > 0;
-  });
-
+  const hasColorNotePdf = hasGreenPdf || hasYellowPdf;
   let manualNote = data.buyerNote ? data.buyerNote.trim() : "";
 
-  if (hasWinnerPdf || manualNote) {
+  if (hasColorNotePdf || manualNote) {
     let combinedNotes = [];
     combinedNotes.push("Catatan:");
 
-    if (hasWinnerPdf) {
+    if (hasGreenPdf) {
       combinedNotes.push("• Warna hijau pada Rekap Harga berarti harga pemenang sama dengan atau di bawah Harga PR.");
+    }
+    if (hasYellowPdf) {
       combinedNotes.push("• Warna kuning pada Rekap Harga berarti harga pemenang di atas Harga PR.");
     }
 
