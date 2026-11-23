@@ -17,29 +17,38 @@ const state = {
       noPr: "", item: "", material: "", description: "", qty: "", uom: "", plant: "",
       valuationPrice: "",
       hasLastPO: false, lastPONote: "", lastPOSatuan: "", lastPOTanggal: "", lastPOVendor: "",
-      prices: [""]
+      prices: [""], manualWinnerIdx: null
     }
   ],
   tax: 11,
   manager: "",
   buyer: "",
+  buyerNote: "",
   fileName: ""
 };
 
-let activeUploadBoxId = null; 
+let activeUploadBoxId = null;
 
 function blankItem() {
   return {
     noPr: "", item: "", material: "", description: "", qty: "", uom: "", plant: "",
     valuationPrice: "",
     hasLastPO: false, lastPONote: "", lastPOSatuan: "", lastPOTanggal: "", lastPOVendor: "",
-    prices: state.vendors.map(() => "")
+    prices: state.vendors.map(() => ""), manualWinnerIdx: null
   };
 }
 
 const $ = id => document.getElementById(id);
-const num = s => Number(String(s ?? "").replace(/[^\d.-]/g, "")) || 0;
-const idr = n => Math.round(n || 0).toLocaleString("id-ID");
+
+const num = s => {
+  let str = String(s ?? "");
+  str = str.replace(/[.,]/g, "");
+  return Number(str.replace(/[^\d-]/g, "")) || 0;
+};
+const idr = n => {
+  return Math.round(n || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+};
+
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" }[m])) }
 function validUrl(s) { try { const u = new URL(s); return ["http:", "https:"].includes(u.protocol) } catch (e) { return false } }
 
@@ -75,7 +84,8 @@ function exportJSON() {
   a.href = url;
 
   const firstPr = (state.items.length > 0 && state.items[0].noPr) ? state.items[0].noPr : "dokumen";
-  a.download = `Backup_PADI_${firstPr}.json`;
+  let baseName = state.fileName && state.fileName.trim() !== "" ? state.fileName.trim() : firstPr;
+  a.download = `Backup_PADI_${baseName}.json`;
 
   document.body.appendChild(a);
   a.click();
@@ -90,9 +100,9 @@ function importJSON(file) {
       const parsed = JSON.parse(e.target.result);
       Object.assign(state, parsed);
       fullRender();
-      alert("✅ Data berhasil diimpor!");
+      alert("Data berhasil diimpor!");
     } catch (err) {
-      alert("❌ Gagal mengimpor file: Format JSON tidak valid.");
+      alert("Gagal mengimpor file: Format JSON tidak valid.");
     }
   };
   reader.readAsText(file);
@@ -110,10 +120,12 @@ function fullRender() {
   $("participantNameBtn").classList.toggle("active", state.participantMode === "name");
   $("participantImageBtn").classList.toggle("active", state.participantMode === "image");
 
+  sortParticipantsText();
   renderParticipant();
   renderRequisition();
   renderHistoryPOs();
   renderPadiData();
+  syncVendorsFromParticipants();
   renderPriceRows();
   renderUploads();
   sync();
@@ -144,19 +156,134 @@ function getUniquePOKeys() {
 function getWinner(it, vendors) {
   let min = Infinity;
   let wIdx = 0;
+  let tiedIndices = [];
+
   (it.prices || []).forEach((p, idx) => {
     let val = num(p);
-    if (val > 0 && val < min) {
-      min = val;
-      wIdx = idx;
+    if (val > 0) {
+      if (val < min) {
+        min = val;
+        wIdx = idx;
+        tiedIndices = [idx];
+      } else if (val === min) {
+        tiedIndices.push(idx);
+      }
     }
   });
-  return { index: wIdx, price: min === Infinity ? 0 : min, name: vendors[wIdx] || "" };
+
+  let isTie = tiedIndices.length > 1;
+
+  if (isTie && it.manualWinnerIdx !== undefined && it.manualWinnerIdx !== null && tiedIndices.includes(it.manualWinnerIdx)) {
+    wIdx = it.manualWinnerIdx;
+  }
+
+  let tiedNames = tiedIndices.map(i => vendors[i] || `Vendor ${i + 1}`);
+
+  return {
+    index: wIdx,
+    price: min === Infinity ? 0 : min,
+    name: vendors[wIdx] || "",
+    isTie,
+    tiedNames,
+    tiedIndices
+  };
 }
 
+// NAVIGASI SIDEBAR (KLIK UNTUK SCROLL + AUTO-HIGHLIGHT SAAT SCROLL)
 function renderSteps() {
-  const names = ["Requisition", "History PO", "Peserta", "Rekap Harga", "Kesimpulan", "Data Produk & Link", "Approval"];
-  $("steps").innerHTML = names.map((n, i) => `<div class="step"><span class="step-num">${i + 1}</span>${n}${i < 6 ? '<span style="margin:0 7px;color:var(--line)">›</span>' : ''}</div>`).join("");
+  const names = [
+    "Requisition",
+    "History PO",
+    "Peserta",
+    "Rekap Harga",
+    "Kesimpulan",
+    "Data Produk & Link",
+    "Approval"
+  ];
+
+  $("steps").innerHTML = names.map((n, i) => `
+    <button type="button" class="step ${i === 0 ? "active" : ""}" data-target="sec-${i + 1}">
+      <span class="step-num">${i + 1}</span>
+      <span>${n}</span>
+    </button>
+  `).join("");
+
+  $("steps").querySelectorAll(".step").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const targetId = btn.dataset.target;
+      const targetEl = $(targetId);
+      if (targetEl) {
+        targetEl.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      setActiveStep(targetId);
+    });
+  });
+
+  initScrollSpy();
+}
+
+function setActiveStep(sectionId) {
+  if (!$("steps")) return;
+  $("steps").querySelectorAll(".step").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.target === sectionId);
+  });
+}
+
+function initScrollSpy() {
+  const sections = Array.from(document.querySelectorAll("section.card[id^='sec-']"));
+  if (!sections.length) return;
+
+  const updateOnScroll = () => {
+    const offset = 120;
+    let currentId = sections[0].id;
+    for (const sec of sections) {
+      const rect = sec.getBoundingClientRect();
+      if (rect.top <= offset) {
+        currentId = sec.id;
+      }
+    }
+    setActiveStep(currentId);
+  };
+
+  window.addEventListener("scroll", updateOnScroll, { passive: true });
+  updateOnScroll();
+}
+
+// INJEKSI UI CATATAN AGAR PERMANEN
+function initExtraUI() {
+  let kesimpulanCard = $("conclusionTable") ? $("conclusionTable").closest(".card") : null;
+  let oldBuyerNote = document.getElementById("buyerNoteContainer");
+
+  if (oldBuyerNote && kesimpulanCard && oldBuyerNote.parentElement === kesimpulanCard) {
+    oldBuyerNote.remove();
+  }
+
+  let rekapCard = $("priceRows").closest(".card");
+  if (rekapCard) {
+    if (!document.getElementById("autoNoteBox")) {
+      let autoNoteDiv = document.createElement("div");
+      autoNoteDiv.id = "autoNoteBox";
+      rekapCard.appendChild(autoNoteDiv);
+    }
+
+    if (!document.getElementById("buyerNoteContainer")) {
+      let noteContainer = document.createElement("div");
+      noteContainer.id = "buyerNoteContainer";
+      noteContainer.className = "top-gap";
+      noteContainer.innerHTML = `
+        <div style="background: var(--primary-soft); padding: 16px; border: 1px solid var(--line); border-radius: 6px; margin-top: 12px;">
+          <label style="font-size: 13px; font-weight: 700; color: var(--ink); display: block; margin-bottom: 8px;">📝 Catatan Tambahan (Opsional):</label>
+          <textarea id="buyerNoteInput" rows="3" placeholder="Tambahkan informasi, pertimbangan, atau keterangan lainnya di sini (Akan otomatis dicetak dalam bentuk list / poin-poin)..." style="width: 100%; border: 1px solid var(--line); border-radius: 4px; padding: 10px 14px; font-family: inherit; font-size: 12px; resize: vertical;"></textarea>
+        </div>
+      `;
+      rekapCard.appendChild(noteContainer);
+
+      document.getElementById("buyerNoteInput").addEventListener("input", (e) => {
+        state.buyerNote = e.target.value;
+        saveToLocal();
+      });
+    }
+  }
 }
 
 function syncVendorsFromParticipants() {
@@ -243,6 +370,22 @@ function syncVendorsFromParticipants() {
       renderPriceRows();
     }
   }
+
+  // Sinkronkan Vendor LAST PO otomatis dari Peserta pada mode Repeat Order
+  if (state.procurementType === "repeat") {
+    const repeatVendor = state.participantMode === "name"
+      ? (state.participantsText[0]?.name || "")
+      : (state.vendors[0] || "");
+    let poVendorChanged = false;
+    state.items.forEach(it => {
+      it.hasLastPO = true;
+      if (it.lastPOVendor !== repeatVendor) {
+        it.lastPOVendor = repeatVendor;
+        poVendorChanged = true;
+      }
+    });
+    if (poVendorChanged) renderPriceRows();
+  }
 }
 
 function setProcurement(type) {
@@ -260,6 +403,7 @@ function setProcurement(type) {
   }
 
   state.participantsText.forEach(p => p.notes = defaultNote);
+  sortParticipantsText();
 
   renderParticipant();
   renderRequisition();
@@ -267,6 +411,8 @@ function setProcurement(type) {
   renderPadiData();
 
   syncVendorsFromParticipants();
+
+  renderPriceRows();
   sync();
 }
 
@@ -276,33 +422,63 @@ function setParticipantMode(mode) {
   $("participantImageBtn").classList.toggle("active", mode === "image");
   renderParticipant();
   syncVendorsFromParticipants();
+  renderPriceRows();
   sync();
 }
 
+// Urutan status peserta: (Menawarkan) -> (Menawarkan tetapi tidak sesuai) -> (Tidak Menawarkan)
+function getParticipantStatusOrder(notes) {
+  const n = String(notes || "").trim();
+  if (n === "(Menawarkan)") return 1;
+  if (n === "(Menawarkan tetapi tidak sesuai)") return 2;
+  if (n === "(Tidak Menawarkan)") return 3;
+  return 4;
+}
+
+function sortParticipantsText() {
+  if (state.procurementType === "repeat") return;
+  state.participantsText.sort(
+    (a, b) => getParticipantStatusOrder(a.notes) - getParticipantStatusOrder(b.notes)
+  );
+}
+
 window.addParticipantText = function () {
-  state.participantsText.push({ name: "", notes: state.procurementType === "repeat" ? "(REPEAT ORDER)" : "(Menawarkan)" });
+  const newItem = {
+    _id: "pt_" + Date.now() + "_" + Math.random(),
+    name: "",
+    notes: state.procurementType === "repeat" ? "(REPEAT ORDER)" : "(Menawarkan)"
+  };
+  state.participantsText.push(newItem);
+  sortParticipantsText();
   renderParticipant();
   syncVendorsFromParticipants();
   sync();
-}
+
+  const newIdx = state.participantsText.indexOf(newItem);
+  const inputEl = $("participantArea")?.querySelector(`input[data-pt-idx="${newIdx}"][data-pt-field="name"]`);
+  if (inputEl) inputEl.focus();
+};
+
 window.removeParticipantText = function (idx) {
   state.participantsText.splice(idx, 1);
   renderParticipant();
   syncVendorsFromParticipants();
   sync();
-}
+};
+
 window.addParticipantImage = function () {
   state.participantsImage.push({ name: "", image: null, notes: "" });
   renderParticipant();
   syncVendorsFromParticipants();
   sync();
-}
+};
+
 window.removeParticipantImage = function (idx) {
   state.participantsImage.splice(idx, 1);
   renderParticipant();
   syncVendorsFromParticipants();
   sync();
-}
+};
 
 function renderParticipant() {
   let html = "";
@@ -315,6 +491,7 @@ function renderParticipant() {
       return `
         <select data-${modeStr}-idx="${idx}" data-${modeStr}-field="notes" style="width:100%; margin-top:6px; border:1px solid var(--line); border-radius:4px; padding:8px 12px; font:inherit; font-size:12px; background:var(--surface); color:var(--ink); cursor:pointer;">
           <option value="(Menawarkan)" ${p.notes === '(Menawarkan)' ? 'selected' : ''}>(Menawarkan)</option>
+          <option value="(Menawarkan tetapi tidak sesuai)" ${p.notes === '(Menawarkan tetapi tidak sesuai)' ? 'selected' : ''}>(Menawarkan tetapi tidak sesuai)</option>
           <option value="(Tidak Menawarkan)" ${p.notes === '(Tidak Menawarkan)' ? 'selected' : ''}>(Tidak Menawarkan)</option>
         </select>
       `;
@@ -361,10 +538,15 @@ function renderParticipant() {
 
   if (state.participantMode === "name") {
     $("participantArea").querySelectorAll("[data-pt-idx]").forEach(el => {
-      el.addEventListener("input", (e) => {
+      const eventName = el.tagName === "SELECT" ? "change" : "input";
+      el.addEventListener(eventName, (e) => {
         let idx = Number(e.target.dataset.ptIdx);
         let field = e.target.dataset.ptField;
         state.participantsText[idx][field] = e.target.value;
+        if (field === "notes") {
+          sortParticipantsText();
+          renderParticipant();
+        }
         syncVendorsFromParticipants();
         sync();
       });
@@ -389,20 +571,55 @@ function renderParticipant() {
   }
 }
 
+// Area paste besar + tombol kecil untuk pilih file dari laptop
 function uploadMarkup(id, label, data) {
   if (data) return `<div class="image-preview"><img src="${data}" alt="${esc(label)}"><button class="remove-image" type="button" onclick="removeImage('${id}')">Hapus</button></div>`;
-  return `<label class="upload paste-target" id="${id}" tabindex="0" title="Klik area ini lalu tekan CTRL+V untuk Paste gambar">
-             <span class="upload-icon">＋</span><b>${label}</b>
-             <small>JPG, PNG, WEBP • Klik Upload atau <b>CTRL+V</b> (Paste)</small>
-             <input type="file" accept="image/jpeg,image/png,image/webp">
-          </label>`;
+
+  return `<div class="upload paste-target" id="${id}" tabindex="0" title="Klik area ini lalu tekan CTRL+V untuk Paste gambar">
+             <div class="paste-area">
+                 <b style="font-size: 13px;">KLIK LALU CTRL+V DI SINI</b>
+                 <small>${label}</small>
+             </div>
+             <label class="upload-btn" title="Pilih gambar dari penyimpanan laptop">
+                 Pilih File Laptop
+                 <input type="file" accept="image/jpeg,image/png,image/webp">
+             </label>
+          </div>`;
 }
 
 function processImageFile(file, callback) {
-  if (file.size > 5 * 1024 * 1024) { showError("Ukuran file maksimal 5 MB."); return; }
+  if (file.size > 10 * 1024 * 1024) { showError("Ukuran file maksimal 10 MB."); return; }
   if (!["image/jpeg", "image/png", "image/webp", "image/gif"].includes(file.type)) { showError("Format gambar tidak didukung."); return; }
+
   const r = new FileReader();
-  r.onload = () => callback(r.result);
+  r.onload = (e) => {
+    const original = e.target.result;
+    // JPEG dipakai apa adanya (tanpa kompresi ulang). PNG kecil/sedang juga apa adanya (lossless).
+    if (file.type === "image/jpeg" || (file.type === "image/png" && file.size <= 3 * 1024 * 1024)) {
+      callback(original);
+      return;
+    }
+    // PNG besar, WEBP, GIF: konversi pada resolusi asli (piksel tidak diperkecil)
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(img, 0, 0);
+        callback(file.type === "image/png" ? canvas.toDataURL("image/png") : canvas.toDataURL("image/jpeg", 0.98));
+      } catch (err) {
+        callback(original);
+      }
+    };
+    img.onerror = () => callback(original);
+    img.src = original;
+  };
   r.readAsDataURL(file);
 }
 
@@ -454,7 +671,6 @@ document.addEventListener("paste", function (e) {
   }
 });
 
-
 function removeImage(which) {
   if (which.startsWith("participantImageUpload_")) {
     const i = Number(which.split("_")[1]);
@@ -492,8 +708,8 @@ function removeImage(which) {
 }
 
 window.addPembanding = function (key) {
-  if (!state.padiData[key]) state.padiData[key] = { pemenang: { date: "", link: "", image: null }, pembanding: [] };
-  state.padiData[key].pembanding.push({ date: "", link: "", image: null });
+  if (!state.padiData[key]) state.padiData[key] = { pemenang: { link: "", image: null }, pembanding: [] };
+  state.padiData[key].pembanding.push({ link: "", image: null });
   renderPadiData(); sync();
 };
 
@@ -531,7 +747,7 @@ function renderHistoryPOs() {
                 <td style="text-align:center;">${esc(it.item)}</td>
                 <td style="text-align:center;">${esc(it.material)}</td>
                 <td>${esc(it.description)}</td>
-                <td style="text-align:center;">${esc(it.qty)}</td>
+                <td style="text-align:center;">${idr(num(it.qty))}</td>
                 <td style="text-align:center;">${esc(it.uom)}</td>
                 <td style="text-align:center;">${esc(it.plant)}</td>
               </tr>
@@ -539,7 +755,7 @@ function renderHistoryPOs() {
           </tbody>
         </table>
       </div>
-      ` : ``} 
+      ` : ``}
 
       <div id="hist_upload_${i}">
         ${uploadMarkup(`histPO_${i}`, "UPLOAD HISTORY PO (Klik lalu CTRL+V)", state.historyPOs[u.key])}
@@ -552,17 +768,14 @@ function renderHistoryPOs() {
   });
 }
 
+// Input tanggal screenshot dihilangkan pada repeat & non-repeat (pembanding & pemenang)
 function renderPadiData() {
   if (!state.padiData) state.padiData = {};
   let uniquePOs = getUniquePOKeys();
 
-  if ($("padiDate") && $("padiDate").parentElement.parentElement.classList.contains("grid")) {
-    $("padiDate").parentElement.parentElement.style.display = "none";
-  }
-
   $("padiUpload").innerHTML = uniquePOs.map((u, i) => {
     if (!state.padiData[u.key] || !state.padiData[u.key].pemenang) {
-      state.padiData[u.key] = { pemenang: { date: "", link: "", image: null }, pembanding: [] };
+      state.padiData[u.key] = { pemenang: { link: "", image: null }, pembanding: [] };
     }
     let pd = state.padiData[u.key];
     let showTable = state.items.length > 1;
@@ -590,7 +803,7 @@ function renderPadiData() {
                   <td style="text-align:center;">${esc(it.item)}</td>
                   <td style="text-align:center;">${esc(it.material)}</td>
                   <td>${esc(it.description)}</td>
-                  <td style="text-align:center;">${esc(it.qty)}</td>
+                  <td style="text-align:center;">${idr(num(it.qty))}</td>
                   <td style="text-align:center;">${esc(it.uom)}</td>
                   <td style="text-align:center;">${esc(it.plant)}</td>
                 </tr>
@@ -598,35 +811,36 @@ function renderPadiData() {
             </tbody>
           </table>
         </div>
-        ` : ``} 
+        ` : ``}
     `;
 
     if (state.procurementType === "repeat") {
       html += `
-        <div class="grid" style="margin-bottom:12px;">
-          <label>Tanggal Screenshot<input type="date" data-padi-key="${u.key}" data-padi-type="pemenang" data-padi-field="date" value="${esc(pd.pemenang.date)}"></label>
-          <label>Link / URL Referensi<input type="text" data-padi-key="${u.key}" data-padi-type="pemenang" data-padi-field="link" value="${esc(pd.pemenang.link)}"></label>
+        <div class="grid" style="grid-template-columns: 1fr; margin-bottom:12px;">
+          <label>Link / URL Referensi
+            <input type="text" data-padi-key="${u.key}" data-padi-type="pemenang" data-padi-field="link" value="${esc(pd.pemenang.link)}" placeholder="https://padiumkm.id/product/...">
+          </label>
         </div>
         <div id="padi_upload_container_${i}_pemenang">
           ${uploadMarkup(`padiPO_${i}_pemenang`, "SCREENSHOT PADI (Klik lalu CTRL+V)", pd.pemenang.image)}
         </div>
       </div>`;
-    }
-    else {
+    } else {
       html += `
         <div style="margin-top:14px;">
           <div style="font-weight:700; font-size:11px; color:var(--muted);">VENDOR PEMBANDING</div>
         </div>
-        
+
         ${pd.pembanding.map((pmb, idx) => `
           <div style="border-left:3px solid var(--line); padding-left:12px; margin-top:12px; padding-bottom:5px;">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
               <b style="font-size:11px; color:var(--ink);">Pembanding ${idx + 1}</b>
               <button type="button" class="remove-row" onclick="removePembanding('${u.key}', ${idx})">Hapus</button>
             </div>
-            <div class="grid" style="margin-bottom:8px;">
-              <label>Tanggal Screenshot<input type="date" data-padi-key="${u.key}" data-padi-type="pembanding" data-padi-idx="${idx}" data-padi-field="date" value="${esc(pmb.date)}"></label>
-              <label>Link / URL Referensi<input type="text" data-padi-key="${u.key}" data-padi-type="pembanding" data-padi-idx="${idx}" data-padi-field="link" value="${esc(pmb.link)}"></label>
+            <div class="grid" style="grid-template-columns: 1fr; margin-bottom:8px;">
+              <label>Link / URL Referensi
+                <input type="text" data-padi-key="${u.key}" data-padi-type="pembanding" data-padi-idx="${idx}" data-padi-field="link" value="${esc(pmb.link)}" placeholder="https://padiumkm.id/product/...">
+              </label>
             </div>
             <div id="padi_upload_container_${i}_pembanding_${idx}">
               ${uploadMarkup(`padiPO_${i}_pembanding_${idx}`, "SCREENSHOT PEMBANDING (Klik lalu CTRL+V)", pmb.image)}
@@ -639,9 +853,10 @@ function renderPadiData() {
         </div>
 
         <div style="margin-top:18px; padding-top:12px; border-top:1px dashed var(--line); font-weight:700; font-size:11px; color:var(--ink);">VENDOR PEMENANG</div>
-        <div class="grid" style="margin-bottom:12px; margin-top:8px;">
-          <label>Tanggal Screenshot<input type="date" data-padi-key="${u.key}" data-padi-type="pemenang" data-padi-field="date" value="${esc(pd.pemenang.date)}"></label>
-          <label>Link / URL Referensi<input type="text" data-padi-key="${u.key}" data-padi-type="pemenang" data-padi-field="link" value="${esc(pd.pemenang.link)}"></label>
+        <div class="grid" style="grid-template-columns: 1fr; margin-bottom:12px; margin-top:8px;">
+          <label>Link / URL Referensi
+            <input type="text" data-padi-key="${u.key}" data-padi-type="pemenang" data-padi-field="link" value="${esc(pd.pemenang.link)}" placeholder="https://padiumkm.id/product/...">
+          </label>
         </div>
         <div id="padi_upload_container_${i}_pemenang">
           ${uploadMarkup(`padiPO_${i}_pemenang`, "SCREENSHOT PEMENANG (Klik lalu CTRL+V)", pd.pemenang.image)}
@@ -709,7 +924,7 @@ function renderRequisition() {
               <td><input style="width:100%; border:none; background:transparent; text-align:center;" data-item="${i}" data-key="item" value="${esc(it.item)}" placeholder="Item"></td>
               <td><input style="width:100%; border:none; background:transparent; text-align:center;" data-item="${i}" data-key="material" value="${esc(it.material)}" placeholder="Material"></td>
               <td><textarea style="width:100%; border:none; background:transparent; resize:none;" data-item="${i}" data-key="description" rows="3" placeholder="Deskripsi...">${esc(it.description)}</textarea></td>
-              <td><input style="width:100%; border:none; background:transparent; text-align:center;" data-item="${i}" data-key="qty" value="${esc(it.qty)}" inputmode="numeric" placeholder="Qty"></td>
+              <td><input style="width:100%; border:none; background:transparent; text-align:center;" data-item="${i}" data-key="qty" value="${it.qty ? idr(num(it.qty)) : ""}" inputmode="text" placeholder="Qty"></td>
               <td><input style="width:100%; border:none; background:transparent; text-align:center;" data-item="${i}" data-key="uom" value="${esc(it.uom)}" placeholder="UOM"></td>
               <td><input style="width:100%; border:none; background:transparent; text-align:center;" data-item="${i}" data-key="plant" value="${esc(it.plant)}" placeholder="Plant"></td>
               ${state.items.length > 1 ? `<td style="text-align:center; vertical-align:middle;"><button type="button" class="remove-row" data-remove="${i}">HAPUS</button></td>` : ""}
@@ -723,17 +938,26 @@ function renderRequisition() {
   $("requisitionRows").querySelectorAll("[data-item]").forEach(el => {
     el.addEventListener("input", () => {
       const i = Number(el.dataset.item), k = el.dataset.key;
-      state.items[i][k] = el.value;
+
+      if (k === "qty") {
+        state.items[i][k] = el.value.replace(/[^\d-]/g, "");
+      } else {
+        state.items[i][k] = el.value;
+      }
+
+      renderHistoryPOs();
+      renderPadiData();
+      renderPriceRows();
       sync();
+      updatePriceUI();
     });
 
-    if (["noPr", "item", "material", "description", "qty", "uom", "plant"].includes(el.dataset.key)) {
-      el.addEventListener("change", () => {
-        renderHistoryPOs();
-        renderPadiData();
-        sync();
-      });
-    }
+    el.addEventListener("blur", () => {
+      const i = Number(el.dataset.item), k = el.dataset.key;
+      if (k === "qty") {
+        el.value = state.items[i][k] ? idr(num(state.items[i][k])) : "";
+      }
+    });
   });
 
   $("requisitionRows").querySelectorAll("[data-remove]").forEach(btn => {
@@ -748,6 +972,39 @@ function renderRequisition() {
   });
 }
 
+function updatePriceUI() {
+  state.items.forEach((it, i) => {
+    let winnerInfo = getWinner(it, state.vendors);
+    let valPrice = num(it.valuationPrice);
+
+    state.vendors.forEach((v, vIdx) => {
+      let p = num(it.prices[vIdx]);
+      let total = num(it.qty) * p;
+      let isWinner = (vIdx === winnerInfo.index && p > 0);
+
+      let inputEl = document.querySelector(`input[data-price-vendor="${i}-${vIdx}"]`);
+      if (inputEl) {
+        let tdInput = inputEl.parentElement;
+        let tdTotal = tdInput.nextElementSibling;
+
+        if (isWinner) {
+          let color = p > valPrice ? "#fef08a" : "#bbf7d0";
+          tdInput.style.background = color;
+          tdTotal.style.background = color;
+          tdInput.style.fontWeight = "700";
+          tdTotal.style.fontWeight = "700";
+        } else {
+          tdInput.style.background = "";
+          tdTotal.style.background = "";
+          tdInput.style.fontWeight = "inherit";
+          tdTotal.style.fontWeight = "inherit";
+        }
+        tdTotal.innerText = p > 0 ? idr(total) : "";
+      }
+    });
+  });
+}
+
 function renderPriceRows() {
   let scrollPos = 0;
   const containerEl = $("priceRows");
@@ -755,6 +1012,8 @@ function renderPriceRows() {
     const scrollEl = containerEl.querySelector(".table-scroll");
     if (scrollEl) scrollPos = scrollEl.scrollLeft;
   }
+
+  let isRepeat = state.procurementType === "repeat";
 
   let vendorHeaders = state.vendors.map((v, idx) => {
     let readOnlyAttr = (state.participantMode === "name")
@@ -767,7 +1026,7 @@ function renderPriceRows() {
         <input type="text" data-vendor-name="${idx}" value="${esc(v)}" placeholder="Nama Vendor" ${readOnlyAttr}>
       </div>
     </th>
-    `
+    `;
   }).join("");
 
   let vendorSubHeaders = state.vendors.map(() => `
@@ -776,12 +1035,23 @@ function renderPriceRows() {
   `).join("");
 
   let tbody = state.items.map((it, i) => {
+    if (isRepeat) {
+      it.hasLastPO = true;
+      it.lastPOVendor = state.participantMode === "name"
+        ? (state.participantsText[0]?.name || "")
+        : (state.vendors[0] || "");
+    }
+
     let lastPOHtml = "";
     if (it.hasLastPO) {
+      let lastPOVendorAttr = isRepeat
+        ? `readonly style="width:100%; border:none; background:transparent; text-align:center; color:var(--ink); font-weight:600; outline:none;" title="Diambil otomatis dari bagian Peserta" placeholder="Otomatis dari Peserta"`
+        : `style="width:100%; border:none; background:transparent; text-align:center;" placeholder="Vendor"`;
+
       lastPOHtml = `
-         <td style="min-width:100px;"><input type="text" data-price="${i}" data-key="lastPOSatuan" value="${it.lastPOSatuan ? idr(it.lastPOSatuan) : ""}" style="width:100%; border:none; background:transparent; text-align:center;" placeholder="Satuan"></td>
+         <td style="min-width:100px;"><input type="text" data-price="${i}" data-key="lastPOSatuan" value="${it.lastPOSatuan ? idr(num(it.lastPOSatuan)) : ""}" style="width:100%; border:none; background:transparent; text-align:center;" placeholder="Satuan"></td>
          <td style="min-width:130px;"><input type="date" data-price="${i}" data-key="lastPOTanggal" value="${esc(it.lastPOTanggal)}" style="width:100%; border:none; background:transparent; text-align:center;"></td>
-         <td style="min-width:140px;"><input type="text" data-price="${i}" data-key="lastPOVendor" value="${esc(it.lastPOVendor)}" style="width:100%; border:none; background:transparent; text-align:center;" placeholder="Vendor"></td>
+         <td style="min-width:140px;"><input type="text" data-price="${i}" data-key="lastPOVendor" value="${esc(it.lastPOVendor)}" ${lastPOVendorAttr}></td>
        `;
     } else {
       lastPOHtml = `
@@ -790,16 +1060,29 @@ function renderPriceRows() {
     }
 
     let winnerInfo = getWinner(it, state.vendors);
+    let valPrice = num(it.valuationPrice);
 
     let vendorCells = state.vendors.map((v, vIdx) => {
-      let price = it.prices[vIdx] || "";
-      let total = num(it.qty) * num(price);
-      let bg = vIdx === winnerInfo.index && price ? "background:#dcfce7; font-weight:600;" : "";
+      let price = num(it.prices[vIdx]);
+      let total = num(it.qty) * price;
+      let isWinner = (vIdx === winnerInfo.index && price > 0);
+      let bg = "";
+
+      if (isWinner) {
+        bg = price > valPrice ? "background:#fef08a; font-weight:700;" : "background:#bbf7d0; font-weight:700;";
+      }
+
       return `
          <td style="${bg}"><input type="text" data-price-vendor="${i}-${vIdx}" value="${price ? idr(price) : ""}" style="width:100%; border:none; background:transparent; text-align:center; font-weight:inherit;" placeholder="0"></td>
-         <td style="text-align:center; ${bg}">${idr(total)}</td>
+         <td style="text-align:center; ${bg}">${price ? idr(total) : ""}</td>
        `;
     }).join("");
+
+    let statusLastPOHtml = isRepeat ? "" : `
+    <td style="text-align:center; vertical-align:middle; min-width:80px;">
+       <label style="cursor:pointer; font-weight:600; font-size:11px; display:flex; align-items:center; justify-content:center; gap:5px;"><input type="checkbox" data-po-toggle="${i}" ${it.hasLastPO ? "checked" : ""} style="width:14px; height:14px; margin:0; cursor:pointer;"> Ada</label>
+    </td>
+    `;
 
     return `
       <tr>
@@ -807,14 +1090,11 @@ function renderPriceRows() {
         <td style="text-align:center;">${esc(it.item)}</td>
         <td style="text-align:center;">${esc(it.material)}</td>
         <td>${esc(it.description)}</td>
-        <td style="text-align:center;">${esc(it.qty)}</td>
+        <td style="text-align:center;">${idr(num(it.qty))}</td>
         <td style="text-align:center;">${esc(it.uom)}</td>
-        <td style="min-width:130px;"><input type="text" data-price="${i}" data-key="valuationPrice" value="${it.valuationPrice ? idr(it.valuationPrice) : ""}" style="width:100%; border:none; background:transparent; text-align:center;" placeholder="0"></td>
-        
-        <td style="text-align:center; vertical-align:middle; min-width:80px;">
-           <label style="cursor:pointer; font-weight:600; font-size:11px; display:flex; align-items:center; justify-content:center; gap:5px;"><input type="checkbox" data-po-toggle="${i}" ${it.hasLastPO ? "checked" : ""} style="width:14px; height:14px; margin:0; cursor:pointer;"> Ada</label>
-        </td>
-        
+        <td style="min-width:130px;"><input type="text" data-price="${i}" data-key="valuationPrice" value="${it.valuationPrice ? idr(num(it.valuationPrice)) : ""}" style="width:100%; border:none; background:transparent; text-align:center;" placeholder="0"></td>
+
+        ${statusLastPOHtml}
         ${lastPOHtml}
         ${vendorCells}
       </tr>
@@ -836,8 +1116,8 @@ function renderPriceRows() {
             <th rowspan="2" style="text-align:center; min-width:70px;">QTY</th>
             <th rowspan="2" style="text-align:center; min-width:80px;">UOM</th>
             <th rowspan="2" style="text-align:center; min-width:140px;">VALUATION PRICE/<br>NILAI PR</th>
-            <th rowspan="2" style="text-align:center; min-width:90px;">STATUS<br>LAST PO</th>
-            <th colspan="3" style="text-align:center;">LAST PO<br>(jika ada)</th>
+            ${isRepeat ? "" : `<th rowspan="2" style="text-align:center; min-width:90px;">STATUS<br>LAST PO</th>`}
+            <th colspan="3" style="text-align:center;" title="Ketik manual atau gunakan kalender">LAST PO<br>(jika ada)<br><span style="font-size:9px; font-weight:normal; text-transform:none;">(Tanggal: Ketik/Kalender)</span></th>
             ${vendorHeaders}
           </tr>
           <tr>
@@ -861,7 +1141,17 @@ function renderPriceRows() {
 
   container2.querySelectorAll("[data-vendor-name]").forEach(el => {
     el.addEventListener("input", () => {
-      state.vendors[Number(el.dataset.vendorName)] = el.value;
+      const vIdx = Number(el.dataset.vendorName);
+      state.vendors[vIdx] = el.value;
+
+      if (state.procurementType === "repeat" && vIdx === 0) {
+        state.items.forEach((it, idx) => {
+          it.lastPOVendor = el.value;
+          const poVendorInput = container2.querySelector(`input[data-price="${idx}"][data-key="lastPOVendor"]`);
+          if (poVendorInput) poVendorInput.value = el.value;
+        });
+      }
+
       sync();
     });
   });
@@ -879,22 +1169,33 @@ function renderPriceRows() {
     el.addEventListener("input", () => {
       let i = Number(el.dataset.price), k = el.dataset.key;
       if (k === "valuationPrice" || k === "lastPOSatuan") {
-        state.items[i][k] = el.value.replace(/[^\d]/g, "");
+        state.items[i][k] = el.value.replace(/[^\d-]/g, "");
       } else {
         state.items[i][k] = el.value;
       }
       sync();
+      updatePriceUI();
     });
-    el.addEventListener("change", () => renderPriceRows());
+    el.addEventListener("blur", () => {
+      let i = Number(el.dataset.price), k = el.dataset.key;
+      if (k === "valuationPrice" || k === "lastPOSatuan") {
+        el.value = state.items[i][k] ? idr(num(state.items[i][k])) : "";
+      }
+    });
   });
 
   container2.querySelectorAll("[data-price-vendor]").forEach(el => {
     el.addEventListener("input", () => {
       let [i, vIdx] = el.dataset.priceVendor.split("-");
-      state.items[i].prices[vIdx] = el.value.replace(/[^\d]/g, "");
+      state.items[i].prices[vIdx] = el.value.replace(/[^\d-]/g, "");
       sync();
+      updatePriceUI();
     });
-    el.addEventListener("change", () => renderPriceRows());
+    el.addEventListener("blur", () => {
+      let [i, vIdx] = el.dataset.priceVendor.split("-");
+      let p = state.items[i].prices[vIdx];
+      el.value = p ? idr(p) : "";
+    });
   });
 }
 
@@ -908,18 +1209,33 @@ function calcItemData(it, tax, vendors) {
   return { q, valuation, unit, totalExcl, totalIncl, savingUnit, savingTotal, prValue, winnerName: winner.name };
 }
 
+// Warning harga seri tanpa dropdown pilih pemenang + arahan EXPORT JSON
 function sync() {
   try {
     const taxEl = $("tax");
     const tax = num(taxEl ? taxEl.value : 11);
 
-    const rows = state.items.map(it => {
+    let tieWarningHtml = "";
+
+    const rows = state.items.map((it, i) => {
       const q = num(it.qty), valuation = num(it.valuationPrice);
       const winner = getWinner(it, state.vendors);
       const unit = winner.price;
       const totalExcl = q * unit, totalIncl = totalExcl + (totalExcl * tax / 100);
       const savingUnit = valuation - unit;
       const savingTotal = savingUnit * q, prValue = q * valuation;
+
+      if (winner.isTie) {
+        let names = winner.tiedNames.filter(n => n.trim() !== "").join(" dan ");
+        if (names) {
+          tieWarningHtml += `
+            <div style="margin-top: 8px; padding: 8px; background: #fff; border: 1px solid #fca5a5; border-radius: 4px;">
+                <span style="font-size:11px; font-weight:600;">Baris ${i + 1} (${esc(it.item) || '-'})</span> - Harga termurah sama di: <b>${esc(names)}</b>
+            </div>
+          `;
+        }
+      }
+
       return { q, valuation, unit, totalExcl, totalIncl, savingUnit, savingTotal, prValue, winnerName: winner.name };
     });
 
@@ -951,11 +1267,10 @@ function sync() {
           ${state.items.map((it, i) => {
         const x = rows[i];
         const pct = x.prValue ? ((x.savingTotal / x.prValue) * 100).toFixed(2).replace('.', ',') + '%' : '0,00%';
-
         const finalVendor = x.winnerName;
 
         return `<tr>${[
-          it.noPr, it.item, it.material, it.description, it.qty, it.uom,
+          it.noPr, it.item, it.material, it.description, idr(num(it.qty)), it.uom,
           finalVendor, idr(x.unit), idr(x.totalExcl), idr(x.totalIncl),
           idr(x.savingUnit), idr(x.savingTotal), pct
         ].map((v, idx) => `<td style="text-align:${idx === 3 ? 'left' : 'center'};">${esc(v) || "-"}</td>`).join("")}</tr>`;
@@ -964,19 +1279,81 @@ function sync() {
       `;
     }
 
-    saveToLocal();
+    let rekapCard = $("priceRows").closest(".card");
+    if (rekapCard) {
+      let warnDiv = document.getElementById("tieWarningBox");
+      if (!warnDiv) {
+        warnDiv = document.createElement("div");
+        warnDiv.id = "tieWarningBox";
+        let priceRowsEl = document.getElementById("priceRows");
+        priceRowsEl.parentNode.insertBefore(warnDiv, priceRowsEl.nextSibling);
+      }
 
+      if (tieWarningHtml !== "") {
+        warnDiv.innerHTML = `<div style="background-color: #fef2f2; color: #991b1b; padding: 12px; border-radius: 4px; font-size: 11.5px; margin-top: 12px; margin-bottom: 4px; border: 1px solid #f87171;">
+          <b style="font-size:12px; display:flex; align-items:center; gap:6px;">⚠️ TERDAPAT HARGA SERI (SAMA MURAH)</b>
+          <div style="font-size: 10.5px; margin-top: 4px; opacity: 0.95;">Pembuatan PDF tidak dapat dilakukan selama masih ada harga seri. Silakan simpan pekerjaan Anda sementara dengan tombol <b>EXPORT JSON</b>:</div>
+          ${tieWarningHtml}
+        </div>`;
+        warnDiv.style.display = "block";
+      } else {
+        warnDiv.style.display = "none";
+      }
+
+      let autoNoteDiv = document.getElementById("autoNoteBox");
+      if (autoNoteDiv) {
+        let hasEnteredPrice = state.items.some(it => it.prices.some(p => num(p) > 0));
+
+        if (hasEnteredPrice) {
+          autoNoteDiv.innerHTML = `<div style="font-size: 11.5px; color: var(--ink); margin-top: 16px; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-left: 4px solid #10b981; border-radius: 4px;">
+            <b style="display:block; margin-bottom:6px;">Catatan Warna Rekap Harga:</b>
+            <ul style="margin-left: 20px; color: var(--muted); font-style: normal; gap: 4px; display: flex; flex-direction: column;">
+              <li><span style="display:inline-block; width:10px; height:10px; background:#bbf7d0; border:1px solid #86efac; border-radius:2px; margin-right:4px;"></span><b>Hijau:</b> Harga pemenang sama dengan atau di bawah Harga PR.</li>
+              <li><span style="display:inline-block; width:10px; height:10px; background:#fef08a; border:1px solid #fde047; border-radius:2px; margin-right:4px;"></span><b>Kuning:</b> Harga pemenang di atas Harga PR.</li>
+            </ul>
+          </div>`;
+          autoNoteDiv.style.display = "block";
+        } else {
+          autoNoteDiv.style.display = "none";
+        }
+      }
+    }
+
+    let buyerNoteInput = document.getElementById("buyerNoteInput");
+    if (buyerNoteInput && buyerNoteInput.value !== (state.buyerNote || "")) {
+      buyerNoteInput.value = state.buyerNote || "";
+    }
+
+    saveToLocal();
   } catch (e) {
     console.error("Terjadi error di fungsi sync:", e);
   }
 }
 
 function getData() {
+  const syncedItems = JSON.parse(JSON.stringify(state.items));
+  if (state.procurementType === "repeat") {
+    const repeatVendor = state.participantMode === "name"
+      ? (state.participantsText[0]?.name || "")
+      : (state.vendors[0] || "");
+    syncedItems.forEach(it => {
+      it.hasLastPO = true;
+      it.lastPOVendor = repeatVendor;
+    });
+  }
+
+  const sortedParticipantsText = JSON.parse(JSON.stringify(state.participantsText));
+  if (state.procurementType !== "repeat") {
+    sortedParticipantsText.sort(
+      (a, b) => getParticipantStatusOrder(a.notes) - getParticipantStatusOrder(b.notes)
+    );
+  }
+
   return {
     procurementType: state.procurementType,
     participantMode: state.participantMode,
     vendors: JSON.parse(JSON.stringify(state.vendors)),
-    items: JSON.parse(JSON.stringify(state.items)),
+    items: syncedItems,
 
     historyPOsData: getUniquePOKeys().map(u => ({
       ...u,
@@ -984,26 +1361,28 @@ function getData() {
     })),
 
     padiDataList: getUniquePOKeys().map(u => {
-      let pd = state.padiData[u.key] || { pemenang: { date: "", link: "", image: null }, pembanding: [] };
+      let pd = state.padiData[u.key] || { pemenang: { link: "", image: null }, pembanding: [] };
       return {
         ...u,
-        pemenang: pd.pemenang || { date: "", link: "", image: null },
+        pemenang: pd.pemenang || { link: "", image: null },
         pembanding: pd.pembanding || []
       };
     }),
 
-    participantsText: JSON.parse(JSON.stringify(state.participantsText)),
+    participantsText: sortedParticipantsText,
     participantsImage: JSON.parse(JSON.stringify(state.participantsImage)),
 
     tax: num(state.tax || 11),
     manager: state.manager || "",
     buyer: state.buyer || "",
+    buyerNote: state.buyerNote || "",
     managerSignature: state.managerSignature,
     buyerSignature: state.buyerSignature,
     fileName: state.fileName || ""
   };
 }
 
+// Validasi termasuk pemblokiran PDF jika ada harga seri
 function validate() {
   const d = getData(), e = [];
   d.items.forEach((it, i) => {
@@ -1011,6 +1390,12 @@ function validate() {
     ["noPr", "item", "material", "description", "uom", "plant"].forEach(k => { if (!it[k]) e.push(`Barang #${n}: ${k} wajib diisi.`) });
     if (!it.qty || !Number.isFinite(num(it.qty))) e.push(`Barang #${n}: QTY harus angka.`);
     if (!it.valuationPrice || !Number.isFinite(num(it.valuationPrice))) e.push(`Barang #${n}: Valuation Price wajib diisi.`);
+
+    const winner = getWinner(it, d.vendors);
+    if (winner.isTie) {
+      let names = winner.tiedNames.filter(name => name.trim() !== "").join(" dan ");
+      e.push(`Barang #${n}: Terdapat harga seri (sama murah) antara ${names || "beberapa vendor"}. PDF tidak dapat dibuat, silakan simpan pekerjaan Anda menggunakan tombol EXPORT JSON.`);
+    }
   });
 
   if (d.participantMode === "name") {
@@ -1046,10 +1431,21 @@ function validate() {
   return e;
 }
 
+// Tampilkan error + arahan simpan file JSON
 function showErrors(e) {
   if ($("errors")) {
-    $("errors").innerHTML = e.length ? e.map(x => `• ${esc(x)}`).join("<br>") : "";
-    $("errors").classList.toggle("hidden", !e.length);
+    if (e.length) {
+      let html = e.map(x => `• ${esc(x)}`).join("<br>");
+      html += `<div style="margin-top:12px; padding-top:10px; border-top:1px dashed #f87171; font-size:11.5px; line-height:1.4;">
+        <b>💡 ARAHAN SIMPAN DATA:</b><br>
+        PDF belum dapat dibuat karena terdapat peringatan di atas. Silakan simpan pekerjaan Anda sementara dengan mengklik tombol <b>EXPORT JSON</b> agar data tidak hilang.
+      </div>`;
+      $("errors").innerHTML = html;
+      $("errors").classList.remove("hidden");
+    } else {
+      $("errors").innerHTML = "";
+      $("errors").classList.add("hidden");
+    }
   }
 }
 function showError(e) { showErrors([e]); }
@@ -1060,12 +1456,18 @@ function tableOptions(fontSize = 5.1) {
     styles: { font: "helvetica", fontSize, cellPadding: 1.05, lineColor: [0, 0, 0], lineWidth: .18, overflow: "linebreak", textColor: [0, 0, 0] },
     headStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: "bold", halign: "center", valign: "middle" },
     bodyStyles: { valign: "middle" },
-    margin: { left: 9, right: 9, bottom: 50 },
+    margin: { left: 9, right: 9, bottom: ACTIVE_DOC ? bottomMargin(ACTIVE_DOC) : 12 },
     tableLineColor: [0, 0, 0],
     tableLineWidth: .18,
     pageBreak: 'auto',
     rowPageBreak: 'avoid'
   };
+}
+
+function tableOptionsKesimpulan(fontSize) {
+  let base = tableOptions(fontSize);
+  base.rowPageBreak = 'auto';
+  return base;
 }
 
 function tableOptionsRekap(fontSize) {
@@ -1074,104 +1476,206 @@ function tableOptionsRekap(fontSize) {
   return base;
 }
 
+// ===== LAYOUT HELPER: batas halaman, blok atomik, ukuran gambar adaptif =====
+const PAGE_TOP = 16;
+let ACTIVE_DOC = null;
+let SIG_FROM = Infinity; // halaman pertama yang memuat kotak TTD (Bagian 5)
+let SIG_TO = Infinity;   // halaman terakhir yang memuat kotak TTD
+
+function limitForPage(doc, pn) {
+  const h = doc.internal.pageSize.getHeight();
+  if (h < 250) return 200;                           // landscape
+  return (pn >= SIG_FROM && pn <= SIG_TO) ? 258 : 285; // portrait: sisakan ruang TTD hanya jika perlu
+}
+function pageLimit(doc) { return limitForPage(doc, doc.internal.getCurrentPageInfo().pageNumber); }
+function bottomMargin(doc) { return doc.internal.pageSize.getHeight() - pageLimit(doc); }
+
 function checkPageBreak(doc, currentY, requiredSpace) {
-  if (currentY > 16 && (currentY + requiredSpace > 238)) {
+  if (currentY > PAGE_TOP && (currentY + requiredSpace > pageLimit(doc))) {
     doc.addPage();
-    return 16;
+    return PAGE_TOP;
   }
   return currentY;
 }
 
 function checkPageBreakLandscape(doc, currentY, requiredSpace) {
-  if (currentY > 16 && (currentY + requiredSpace > 190)) {
+  if (currentY > PAGE_TOP && (currentY + requiredSpace > 200)) {
     doc.addPage('a4', 'landscape');
-    return 16;
+    return PAGE_TOP;
   }
   return currentY;
 }
 
-function estimatePadiTableHeight(doc, items, showTable) {
-  if (!showTable || !items || items.length === 0) return 0;
-  const widths = [23, 12, 25, 76, 10, 12, 34];
-  const fontSize = 8.5;
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(fontSize);
-
-  let height = 8;
-  items.forEach(it => {
-    const values = [it.noPr, it.item, it.material, it.description, it.qty, it.uom, it.plant];
-    const lines = values.reduce((max, value, index) => {
-      const text = value === null || value === undefined || value === "" ? "-" : String(value);
-      return Math.max(max, doc.splitTextToSize(text, widths[index] - 3).length);
-    }, 1);
-    height += Math.max(6, lines * 3.5 + 4);
+const _dimCache = new Map();
+function imgDims(url) {
+  if (!url) return Promise.resolve(null);
+  if (_dimCache.has(url)) return Promise.resolve(_dimCache.get(url));
+  return new Promise(resolve => {
+    const im = new Image();
+    im.onload = () => { const d = { w: im.naturalWidth, h: im.naturalHeight }; _dimCache.set(url, d); resolve(d); };
+    im.onerror = () => resolve(null);
+    im.src = url;
   });
-  return height + 3;
+}
+function fitDims(d, maxW, maxH) {
+  if (!d || !d.w || !d.h) return { w: 0, h: 0 };
+  const r = Math.min(maxW / d.w, maxH / d.h, 1);
+  return { w: d.w * r, h: d.h * r };
 }
 
-function estimatePadiTextHeight(doc, item, width) {
-  if (!item) return 0;
-  let height = item.date ? 4 : 0;
-  const link = item.link ? item.link.trim() : "";
-  if (link) {
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(6.5);
-    height += 4 + doc.splitTextToSize(link, width).length * 3 + 2;
-  }
-  return height;
-}
-
-function getPadiGridLayout(itemCount) {
-  let columns = itemCount >= 3 ? 3 : itemCount;
-  let cellW = 192 / columns;
-  let defaultImgH = columns === 1 ? 60 : (columns === 2 ? 45 : 35);
+// Blok = { h(scale) -> tinggi mm, draw(doc, y, scale) -> y baru }. scale hanya memengaruhi tinggi gambar.
+function seqBlock(blocks) {
   return {
-    columns,
-    cellW,
-    imageW: cellW - 4,
-    textW: cellW - 4,
-    defaultImgH,
-    minImgH: 35
+    h: s => blocks.reduce((a, b) => a + b.h(s), 0),
+    draw: async (doc, y, s) => { for (const b of blocks) y = await b.draw(doc, y, s); return y; }
+  };
+}
+function textBlock(text, fontSize, bold, height) {
+  return {
+    h: () => height,
+    draw: async (doc, y) => {
+      doc.setFont("helvetica", bold ? "bold" : "normal"); doc.setFontSize(fontSize); doc.setTextColor(0, 0, 0);
+      doc.text(text, 9, y);
+      return y + height;
+    }
+  };
+}
+function imageBlock(dataUrl, d, maxW, maxH, after) {
+  return {
+    h: s => fitDims(d, maxW, maxH * s).h + after,
+    draw: async (doc, y, s) => {
+      const r = await addImage(doc, dataUrl, 9, y, maxW, maxH * s, "left", "top");
+      return y + r.h + after;
+    }
   };
 }
 
-function estimatePadiGridHeight(doc, title, itemsArray) {
-  if (!itemsArray || itemsArray.length === 0) return 0;
-  const layout = getPadiGridLayout(itemsArray.length);
-  let height = title ? 6 : 0; // Tambahkan tinggi judul jika ada
-  for (let rowStart = 0; rowStart < itemsArray.length; rowStart += layout.columns) {
-    const chunk = itemsArray.slice(rowStart, rowStart + layout.columns);
-    const rowHasImage = chunk.some(item => item.image);
-    let maxTextH = 0;
-    chunk.forEach(item => {
-      const textH = estimatePadiTextHeight(doc, item, layout.textW);
-      if (textH > maxTextH) maxTextH = textH;
+function itemsTableOpts(items) {
+  return {
+    ...tableOptions(8.5),
+    head: [["NO PR", "ITEM", "MATERIAL", "DESKRIPSI", "QTY", "UOM", "PLANT"]],
+    body: items.map(it => [it.noPr, it.item, it.material, it.description, idr(num(it.qty)), it.uom, it.plant]),
+    headStyles: { fillColor: [255, 255, 255], textColor: [0, 0, 0], fontStyle: "normal", halign: "center", valign: "middle", lineColor: [0, 0, 0], lineWidth: 0.18 },
+    bodyStyles: { valign: "middle", textColor: [0, 0, 0], lineColor: [0, 0, 0], lineWidth: 0.18, cellPadding: 2 },
+    columnStyles: {
+      0: { halign: "center", cellWidth: 22 },
+      1: { halign: "center", cellWidth: 12 },
+      2: { halign: "center", cellWidth: 24 },
+      3: { halign: "left", cellWidth: 72 },
+      4: { halign: "center", cellWidth: 16 },
+      5: { halign: "center", cellWidth: 14 },
+      6: { halign: "center", cellWidth: 32 }
+    }
+  };
+}
+// Ukur tinggi tabel secara akurat dengan dokumen sementara (satu halaman sangat tinggi)
+function tableBlock(items) {
+  const tmp = new jsPDF({ unit: "mm", format: [210, 5000] });
+  tmp.autoTable({ ...itemsTableOpts(items), startY: 0, margin: { left: 9, right: 9, top: 0, bottom: 0 } });
+  const th = (tmp.lastAutoTable ? tmp.lastAutoTable.finalY : 0) + 1;
+  return {
+    h: () => th + 4,
+    draw: async (doc, y) => {
+      doc.autoTable({ ...itemsTableOpts(items), startY: y });
+      return (doc.lastAutoTable ? doc.lastAutoTable.finalY : y) + 4;
+    }
+  };
+}
+
+function gridLayoutFor(n) {
+  const columns = (n === 1) ? 1 : (n === 2 || n === 4) ? 2 : 3;
+  const cellW = 192 / columns;
+  return { columns, cellW, imageW: cellW - 4, textW: cellW - 4, maxImgH: columns === 1 ? 120 : (columns === 2 ? 95 : 80) };
+}
+
+// Grid gambar PADI: ukuran gambar dapat diskalakan (s) agar seluruh blok muat satu halaman
+async function gridBlock(doc, arr) {
+  const L = gridLayoutFor(arr.length);
+  doc.setFont("helvetica", "normal"); doc.setFontSize(6.5);
+  const cells = [];
+  for (const it of arr) {
+    const link = it.link ? it.link.trim() : "";
+    cells.push({
+      it, link,
+      d: await imgDims(it.image),
+      lines: link ? doc.splitTextToSize(link, L.textW) : []
     });
-    height += (rowHasImage ? layout.defaultImgH + 2 : 0) + maxTextH + 5;
   }
-  return height + 4;
+  const rows = [];
+  for (let i = 0; i < cells.length; i += L.columns) rows.push(cells.slice(i, i + L.columns));
+  const textH = c => c.link ? 4 + c.lines.length * 3 + 2 : 0;
+  const cellH = (c, s) => (c.it.image && c.d ? fitDims(c.d, L.imageW, L.maxImgH * s).h + 2 : 0) + textH(c);
+  const rowH = (row, s) => Math.max(...row.map(c => cellH(c, s)));
+
+  return {
+    h: s => rows.reduce((a, row) => a + rowH(row, s) + 5, 0),
+    draw: async (doc, y, s) => {
+      for (const row of rows) {
+        let maxH = 0;
+        for (let c = 0; c < row.length; c++) {
+          const cell = row[c];
+          const cellX = 9 + c * L.cellW;
+          let cy = y;
+          if (cell.it.image) {
+            const r = await addImage(doc, cell.it.image, cellX, cy, L.imageW, L.maxImgH * s, "left", "top");
+            cy += r.h + 2;
+          }
+          doc.setFont("helvetica", "normal"); doc.setFontSize(6.5); doc.setTextColor(0, 0, 0);
+          if (cell.link) {
+            doc.text("Link PADI :", cellX, cy + 3);
+            cy += 4;
+            doc.text(cell.lines, cellX, cy + 3);
+            const urlToOpen = cell.link.startsWith("http") ? cell.link : "https://" + cell.link;
+            doc.link(cellX, cy, L.textW, Math.max(5, cell.lines.length * 3), { url: urlToOpen });
+            cy += cell.lines.length * 3 + 2;
+          }
+          maxH = Math.max(maxH, cy - y);
+        }
+        y += maxH + 5;
+      }
+      return y;
+    }
+  };
 }
 
-function estimateHistoryPORequiredSpace(doc, entry, showTable) {
-  if (!entry) return 20;
-  let tableH = estimatePadiTableHeight(doc, entry.itemsList, showTable);
-  if (showTable && tableH > 0) tableH += 4;
-  let contentH = entry.image ? (40 + 8 + 4) : 15;
-  return tableH + contentH;
+// Cari skala terbesar (<=1) agar blok muat di ruang 'avail'; 0 jika tidak muat meski sekecil minScale
+function fitScale(block, avail, minScale) {
+  if (block.h(1) <= avail) return 1;
+  if (block.h(minScale) > avail) return 0;
+  let lo = minScale, hi = 1;
+  for (let i = 0; i < 24; i++) { const mid = (lo + hi) / 2; if (block.h(mid) <= avail) lo = mid; else hi = mid; }
+  return lo;
+}
+const MIN_FILL = 0.55;  // gambar boleh mengecil sampai 55% untuk mengisi sisa halaman
+const MIN_FRESH = 0.45; // pada halaman baru boleh sampai 45% agar blok tetap utuh
+
+function canPlace(doc, y, block) {
+  const pn = doc.internal.getCurrentPageInfo().pageNumber;
+  if (fitScale(block, pageLimit(doc) - y, MIN_FILL)) return true;
+  return fitScale(block, limitForPage(doc, pn + 1) - PAGE_TOP, MIN_FRESH) > 0;
 }
 
-function getAdaptiveSpace(doc, currentY, defaultImgH, extraH, minImgH) {
-  let spaceLeft = 238 - currentY;
-  let needed = defaultImgH + extraH;
-
-  if (spaceLeft >= needed) {
-    return { y: currentY, imgH: defaultImgH };
-  } else if (spaceLeft >= minImgH + extraH) {
-    return { y: currentY, imgH: spaceLeft - extraH };
-  } else {
-    doc.addPage();
-    return { y: 16, imgH: defaultImgH };
+// Tempatkan satu blok secara utuh pada satu halaman (isi sisa halaman bila muat, jika tidak pindah halaman)
+async function placeBlock(doc, y, block) {
+  let s = fitScale(block, pageLimit(doc) - y, MIN_FILL);
+  if (!s) {
+    if (y > PAGE_TOP) { doc.addPage(); y = PAGE_TOP; }
+    s = fitScale(block, pageLimit(doc) - y, MIN_FRESH) || MIN_FRESH;
   }
+  return block.draw(doc, y, s);
+}
+
+// groups = [[blok,...], ...]: seluruh grup ditaruh satu halaman; bila tidak mungkin, tiap grup dipisah
+// (blok dalam satu grup tidak pernah dipisah). lead = judul yang menempel pada grup pertama.
+async function placeGroups(doc, y, groups, lead) {
+  const flat = groups.flat();
+  const whole = seqBlock(lead ? [lead, ...flat] : flat);
+  if (groups.length <= 1 || canPlace(doc, y, whole)) return placeBlock(doc, y, whole);
+  for (let i = 0; i < groups.length; i++) {
+    const parts = (i === 0 && lead) ? [lead, ...groups[i]] : groups[i];
+    y = await placeBlock(doc, y, seqBlock(parts));
+  }
+  return y;
 }
 
 function sectionTitle(doc, text, y) {
@@ -1185,12 +1689,6 @@ function formatDate(s) {
   const d = new Date(s + "T00:00:00");
   if (Number.isNaN(d.getTime())) return s;
   return d.toLocaleDateString("id-ID", { day: "2-digit", month: "2-digit", year: "numeric" });
-}
-function formatDateLong(s) {
-  if (!s) return "-";
-  const d = new Date(s + "T00:00:00");
-  if (Number.isNaN(d.getTime())) return s;
-  return d.toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" });
 }
 
 function addImage(doc, dataUrl, x, y, maxW, maxH, alignX = "center", alignY = "top") {
@@ -1207,7 +1705,7 @@ function addImage(doc, dataUrl, x, y, maxW, maxH, alignX = "center", alignY = "t
       if (dataUrl.startsWith("data:image/webp")) format = "WEBP";
 
       try {
-        doc.addImage(dataUrl, format, finalX, finalY, w, h);
+        doc.addImage(dataUrl, format, finalX, finalY, w, h, undefined, format === "PNG" ? "FAST" : "NONE");
       } catch (e) {
         console.error("jsPDF AddImage error:", e);
       }
@@ -1218,38 +1716,40 @@ function addImage(doc, dataUrl, x, y, maxW, maxH, alignX = "center", alignY = "t
   });
 }
 
+// Kotak TTD diperkecil (38x22 mm)
 async function drawFooterOnPage(doc, pageNum, data, isLandscape) {
   doc.setPage(pageNum);
 
   let ax, aw, ah, col, ay;
   if (isLandscape) {
-    ax = 240; aw = 48; ah = 29; col = 24; ay = 175;
+    ax = 250; aw = 38; ah = 22; col = 19; ay = 180;
   } else {
-    ax = 153; aw = 48; ah = 29; col = 24; ay = 253;
+    ax = 163; aw = 38; ah = 22; col = 19; ay = 264;
   }
 
-  doc.setFont("helvetica", "bold"); doc.setFontSize(6.5);
+  doc.setFont("helvetica", "bold"); doc.setFontSize(5.5);
   doc.setDrawColor(0, 0, 0); doc.setTextColor(0, 0, 0);
 
   doc.rect(ax, ay, aw, ah);
   doc.line(ax + col, ay, ax + col, ay + ah);
-  doc.line(ax, ay + 7, ax + aw, ay + 7);
-  doc.line(ax, ay + 22, ax + aw, ay + 22);
+  doc.line(ax, ay + 5.5, ax + aw, ay + 5.5);
+  doc.line(ax, ay + 17, ax + aw, ay + 17);
 
-  doc.text("Manager", ax + col / 2, ay + 4.7, { align: "center" });
-  doc.text("Buyer", ax + col + col / 2, ay + 4.7, { align: "center" });
+  doc.text("Manager", ax + col / 2, ay + 3.8, { align: "center" });
+  doc.text("Buyer", ax + col + col / 2, ay + 3.8, { align: "center" });
 
-  if (data.managerSignature) await addImage(doc, data.managerSignature, ax + 2, ay + 8, 20, 12, "center");
-  if (data.buyerSignature) await addImage(doc, data.buyerSignature, ax + col + 2, ay + 8, 20, 12, "center");
+  if (data.managerSignature) await addImage(doc, data.managerSignature, ax + 1.5, ay + 6.2, 16, 10, "center", "middle");
+  if (data.buyerSignature) await addImage(doc, data.buyerSignature, ax + col + 1.5, ay + 6.2, 16, 10, "center", "middle");
 
-  doc.setFont("helvetica", "normal"); doc.setFontSize(6.2);
-  doc.text(data.manager || "-", ax + col / 2, ay + 26.5, { align: "center" });
-  doc.text(data.buyer || "-", ax + col + col / 2, ay + 26.5, { align: "center" });
+  doc.setFont("helvetica", "normal"); doc.setFontSize(5.2);
+  doc.text(data.manager || "-", ax + col / 2, ay + 20.3, { align: "center", maxWidth: col - 2 });
+  doc.text(data.buyer || "-", ax + col + col / 2, ay + 20.3, { align: "center", maxWidth: col - 2 });
 }
 
 async function buildPdf(data) {
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
   const M = 9;
+  ACTIVE_DOC = doc; SIG_FROM = Infinity; SIG_TO = Infinity;
 
   let pageOrientations = [];
   pageOrientations.push("portrait");
@@ -1264,111 +1764,75 @@ async function buildPdf(data) {
     pageOrientations.push(orientation === 'landscape' ? 'landscape' : 'portrait');
   };
 
+  // 1. REQUISITION
+  y = checkPageBreak(doc, y, 30);
   y = sectionTitle(doc, "1. PERMINTAAN REQUISITION", y);
-  doc.autoTable({
-    ...tableOptions(8.5),
-    startY: y,
-    head: [["NO PR", "ITEM", "MATERIAL", "DESKRIPSI", "QTY", "UOM", "PLANT"]],
-    body: data.items.map(it => [it.noPr, it.item, it.material, it.description, it.qty, it.uom, it.plant]),
-    headStyles: { fillColor: [255, 255, 255], textColor: [0, 0, 0], fontStyle: "normal", halign: "center", valign: "middle", lineColor: [0, 0, 0], lineWidth: 0.18 },
-    bodyStyles: { valign: "middle", textColor: [0, 0, 0], lineColor: [0, 0, 0], lineWidth: 0.18, cellPadding: 2 },
-    columnStyles: {
-      0: { halign: "center", cellWidth: 23 },
-      1: { halign: "center", cellWidth: 12 },
-      2: { halign: "center", cellWidth: 25 },
-      3: { halign: "left", cellWidth: 76 },
-      4: { halign: "center", cellWidth: 10 },
-      5: { halign: "center", cellWidth: 12 },
-      6: { halign: "center", cellWidth: 34 }
-    }
-  });
+
+  doc.autoTable({ ...itemsTableOpts(data.items), startY: y });
   y = (doc.lastAutoTable ? doc.lastAutoTable.finalY : y) + 7;
 
+  // ===== 2. HISTORY PO =====
   let showTableHistory = data.items.length > 1;
-  const firstHistEntry = (data.historyPOsData && data.historyPOsData.length > 0) ? data.historyPOsData[0] : null;
-  let firstHistReq = firstHistEntry ? estimateHistoryPORequiredSpace(doc, firstHistEntry, showTableHistory) : 25;
+  const titleBlk = (t) => ({
+    h: () => 6,
+    draw: async (d, yy) => sectionTitle(d, t, yy)
+  });
 
-  y = checkPageBreak(doc, y, 6 + firstHistReq);
-  y = sectionTitle(doc, "2. HISTORY PO", y);
-
+  if (data.historyPOsData.length === 0) {
+    y = checkPageBreak(doc, y, 15);
+    y = sectionTitle(doc, "2. HISTORY PO", y);
+  }
   for (let i = 0; i < data.historyPOsData.length; i++) {
     let u = data.historyPOsData[i];
-    
-    // PERBAIKAN: Hitung sekaligus kebutuhan ruang untuk tabel + gambar History PO agar tidak terpisah
-    let histReq = estimateHistoryPORequiredSpace(doc, u, showTableHistory);
-    y = checkPageBreak(doc, y, histReq + 10); 
-
-    if (showTableHistory) {
-      doc.autoTable({
-        ...tableOptions(8.5),
-        startY: y,
-        head: [["NO PR", "ITEM", "MATERIAL", "DESKRIPSI", "QTY", "UOM", "PLANT"]],
-        body: u.itemsList.map(it => [it.noPr, it.item, it.material, it.description, it.qty, it.uom, it.plant]),
-        headStyles: { fillColor: [255, 255, 255], textColor: [0, 0, 0], fontStyle: "normal", halign: "center", valign: "middle", lineColor: [0, 0, 0], lineWidth: 0.18 },
-        bodyStyles: { valign: "middle", textColor: [0, 0, 0], lineColor: [0, 0, 0], lineWidth: 0.18, cellPadding: 2 },
-        columnStyles: {
-          0: { halign: "center", cellWidth: 23 },
-          1: { halign: "center", cellWidth: 12 },
-          2: { halign: "center", cellWidth: 25 },
-          3: { halign: "left", cellWidth: 76 },
-          4: { halign: "center", cellWidth: 10 },
-          5: { halign: "center", cellWidth: 12 },
-          6: { halign: "center", cellWidth: 34 }
-        }
-      });
-      y = (doc.lastAutoTable ? doc.lastAutoTable.finalY : y) + 4;
-    }
-
+    const parts = [];
+    if (showTableHistory) parts.push(tableBlock(u.itemsList));
     if (u.image) {
-      // Tidak perlu doc.addPage lagi di sini karena sudah ditangani secara utuh di atas
-      let adp = getAdaptiveSpace(doc, y, 40, 8, 25);
-      y = adp.y;
-      let histH = adp.imgH;
-
-      await addImage(doc, u.image, M, y, 192, histH, "left");
-      y += histH + 8;
+      parts.push(imageBlock(u.image, await imgDims(u.image), 192, 100, 4));
     } else {
-      y = checkPageBreak(doc, y, 10);
-      doc.setFont("helvetica", "normal"); doc.setFontSize(6.5);
-      doc.text("Tidak ada screenshot History PO.", M, y);
-      y += 6;
+      parts.push(textBlock("Tidak ada screenshot History PO.", 6.5, false, 6));
     }
+    y = await placeGroups(doc, y, [parts], i === 0 ? titleBlk("2. HISTORY PO") : null);
   }
 
-  let pesertaFirstReq = 15;
+  // ===== 3. PESERTA =====
   if (data.participantMode === "image") {
-    pesertaFirstReq = 38;
-  } else {
-    pesertaFirstReq = Math.min(30, (data.participantsText || []).length * 6);
-  }
-
-  y = checkPageBreak(doc, y, 6 + pesertaFirstReq);
-  y = sectionTitle(doc, "3. PESERTA", y);
-
-  if (data.participantMode === "image") {
+    if (data.participantsImage.length === 0) {
+      y = checkPageBreak(doc, y, 15);
+      y = sectionTitle(doc, "3. PESERTA", y);
+    }
     for (let i = 0; i < data.participantsImage.length; i++) {
       let p = data.participantsImage[i];
+      let lead = i === 0 ? titleBlk("3. PESERTA") : null;
 
       if (p.image) {
-        let extraH = p.notes ? 10 : 5;
-        let adp = getAdaptiveSpace(doc, y, 27, extraH, 15);
-        y = adp.y;
-        let imgH = adp.imgH;
-
-        await addImage(doc, p.image, M, y, 65, imgH, "left");
-        if (p.notes) {
-          doc.setFont("helvetica", "bold"); doc.setFontSize(8.5);
-          doc.text(p.notes, M + 68, y + (imgH / 2) + 2);
-        }
-        y += imgH + 5;
+        const d = await imgDims(p.image);
+        const blk = {
+          h: s => fitDims(d, 65, 80 * s).h + 5,
+          draw: async (doc2, yy, s) => {
+            let imgRes = await addImage(doc2, p.image, M, yy, 65, 80 * s, "left", "top");
+            if (p.notes) {
+              doc2.setFont("helvetica", "bold"); doc2.setFontSize(8.5); doc2.setTextColor(0, 0, 0);
+              doc2.text(p.notes, M + 68, yy + (imgRes.h / 2) + 2);
+            }
+            return yy + imgRes.h + 5;
+          }
+        };
+        y = await placeGroups(doc, y, [[blk]], lead);
       } else {
-        y = checkPageBreak(doc, y, 10);
-        doc.setFont("helvetica", "normal"); doc.setFontSize(8.5);
-        doc.text(`${i + 1}. (Tidak ada gambar) ${p.notes}`, M, y);
-        y += 7;
+        const blk = {
+          h: () => 7,
+          draw: async (doc2, yy) => {
+            doc2.setFont("helvetica", "normal"); doc2.setFontSize(8.5); doc2.setTextColor(0, 0, 0);
+            doc2.text(`${i + 1}. (Tidak ada gambar) ${p.notes}`, M, yy);
+            return yy + 7;
+          }
+        };
+        y = await placeGroups(doc, y, [[blk]], lead);
       }
     }
   } else {
+    y = checkPageBreak(doc, y, 20);
+    y = sectionTitle(doc, "3. PESERTA", y);
     doc.setFont("helvetica", "normal"); doc.setFontSize(8.5);
     for (let i = 0; i < data.participantsText.length; i++) {
       let p = data.participantsText[i];
@@ -1385,32 +1849,58 @@ async function buildPdf(data) {
 
   // ===== 4. REKAP HARGA =====
   let isRepeatOrder = data.procurementType === "repeat";
+  let vCount = data.vendors.length;
+  let forceLandscape = (!isRepeatOrder && vCount > 2);
 
-  if (!isRepeatOrder) {
+  if (forceLandscape) {
     doc.addPage('a4', 'landscape');
     y = 16;
   } else {
-    y = checkPageBreak(doc, y, 50);
+    y = checkPageBreak(doc, y, 35);
   }
 
   y = sectionTitle(doc, "4. REKAP HARGA", y);
 
-  let vCount = data.vendors.length;
-  let maxVendorsPerTable = isRepeatOrder ? 2 : 4;
-
+  let maxVendorsPerTable = forceLandscape ? 4 : 2;
   let chunks = [];
   for (let c = 0; c < data.vendors.length; c += maxVendorsPerTable) {
-    chunks.push({ list: data.vendors.slice(c, c + maxVendorsPerTable), start: c });
+    let vendorSlice = data.vendors.slice(c, c + maxVendorsPerTable);
+    if (vendorSlice.length > 0 && vendorSlice.length < maxVendorsPerTable) {
+      let deficit = maxVendorsPerTable - vendorSlice.length;
+      for (let i = 0; i < deficit; i++) {
+        vendorSlice.push("");
+      }
+    }
+    chunks.push({ list: vendorSlice, start: c });
   }
-  if (chunks.length === 0) chunks.push({ list: [""], start: 0 });
+  if (chunks.length === 0) {
+    let emptyList = [""];
+    if (forceLandscape) {
+      while (emptyList.length < 4) emptyList.push("");
+    } else {
+      while (emptyList.length < 2) emptyList.push("");
+    }
+    chunks.push({ list: emptyList, start: 0 });
+  }
+
+  // Tinggi kotak catatan dihitung lebih dulu agar tabel terakhir bisa dipindah bersama catatannya
+  let noteBoxH = 0;
+  {
+    const hasWin = data.items.some(it => num(it.prices[getWinner(it, data.vendors).index]) > 0);
+    const mNote = data.buyerNote ? data.buyerNote.trim() : "";
+    if (hasWin || mNote) {
+      doc.setFont("helvetica", "normal"); doc.setFontSize(8.5);
+      const mw = forceLandscape ? 277 : 192;
+      let lineCount = 1 + (hasWin ? [
+        "• Warna hijau pada Rekap Harga berarti harga pemenang sama dengan atau di bawah Harga PR.",
+        "• Warna kuning pada Rekap Harga berarti harga pemenang di atas Harga PR."
+      ].reduce((a, t) => a + doc.splitTextToSize(t, mw - 6).length, 0) : 0);
+      if (mNote) mNote.split("\n").forEach(l => { if (l.trim()) lineCount += doc.splitTextToSize("• " + l.trim(), mw - 6).length; });
+      noteBoxH = lineCount * 4.5 + 6;
+    }
+  }
 
   chunks.forEach((chunk, chunkIdx) => {
-    let estTableHeight = 25 + (data.items.length * 8);
-    if (!isRepeatOrder) {
-      y = checkPageBreakLandscape(doc, y, estTableHeight);
-    } else {
-      y = checkPageBreak(doc, y, estTableHeight);
-    }
 
     let rekapHeadRow1 = [
       { content: "NO PR", rowSpan: 2 },
@@ -1423,9 +1913,8 @@ async function buildPdf(data) {
       { content: "LAST PO\n(jika ada)", colSpan: 3 }
     ];
 
-    chunk.list.forEach((v, localIdx) => {
-      let vIdx = chunk.start + localIdx;
-      rekapHeadRow1.push({ content: v || `V${vIdx + 1}`, colSpan: 2 });
+    chunk.list.forEach((v) => {
+      rekapHeadRow1.push({ content: v || "-", colSpan: 2 });
     });
 
     let rekapHeadRow2 = [
@@ -1438,17 +1927,18 @@ async function buildPdf(data) {
     const rekapHead = [rekapHeadRow1, rekapHeadRow2];
     const rekapBody = [];
 
-    data.items.forEach((it, i) => {
+    data.items.forEach((it) => {
       let winnerInfo = getWinner(it, data.vendors);
+      let valPrice = num(it.valuationPrice);
 
       let row = [
         { content: it.noPr, styles: { halign: 'center' } },
         { content: it.item, styles: { halign: 'center' } },
         { content: it.material, styles: { halign: 'center' } },
         { content: it.description, styles: { halign: 'left' } },
-        { content: it.qty, styles: { halign: 'center' } },
+        { content: idr(num(it.qty)), styles: { halign: 'center' } },
         { content: it.uom, styles: { halign: 'center' } },
-        { content: idr(num(it.valuationPrice)), styles: { halign: 'center' } }
+        { content: idr(valPrice), styles: { halign: 'center' } }
       ];
 
       if (it.hasLastPO) {
@@ -1464,57 +1954,146 @@ async function buildPdf(data) {
 
       chunk.list.forEach((v, localIdx) => {
         let vIdx = chunk.start + localIdx;
-        let p = num(it.prices[vIdx]);
-        let isWinner = (vIdx === winnerInfo.index && p > 0);
 
-        let bgPrice = isWinner ? [220, 252, 231] : [255, 255, 255];
-
-        row.push(
-          { content: p ? idr(p) : "-", styles: { halign: 'center', fillColor: bgPrice, fontStyle: isWinner ? 'bold' : 'normal' } },
-          { content: p ? idr(num(it.qty) * p) : "-", styles: { halign: 'center', fillColor: bgPrice, fontStyle: isWinner ? 'bold' : 'normal' } }
-        );
-      });
-
-      if (!isRepeatOrder && chunk.list.length < maxVendorsPerTable) {
-        let padCount = maxVendorsPerTable - chunk.list.length;
-        for (let pad = 0; pad < padCount; pad++) {
+        if (vIdx >= data.vendors.length || !v) {
           row.push(
             { content: "-", styles: { halign: 'center' } },
             { content: "-", styles: { halign: 'center' } }
           );
+        } else {
+          let p = num(it.prices[vIdx]);
+          let isWinner = (vIdx === winnerInfo.index && p > 0);
+
+          let cellStyle = { halign: 'center' };
+          let totalStyle = { halign: 'center' };
+
+          if (isWinner) {
+            let winColor = p > valPrice ? "#fef08a" : "#bbf7d0";
+            cellStyle.fillColor = winColor;
+            cellStyle.fontStyle = 'bold';
+            totalStyle.fillColor = winColor;
+            totalStyle.fontStyle = 'bold';
+          }
+
+          row.push(
+            { content: p ? idr(p) : "-", styles: cellStyle },
+            { content: p ? idr(num(it.qty) * p) : "-", styles: totalStyle }
+          );
         }
-      }
+      });
 
       rekapBody.push(row);
     });
 
-    let rekapFontSize = 7.5;
-    let rekapHeadFontSize = 8.0;
+    let rekapFontSize = forceLandscape ? 7.5 : 7.0;
+    let rekapHeadFontSize = forceLandscape ? 8.0 : 7.2;
 
     let optRekap = tableOptionsRekap(rekapFontSize);
-    optRekap.margin = { left: 9, right: 9, bottom: 20 };
+    optRekap.margin = { left: 9, right: 9, bottom: 12 };
 
-    doc.autoTable({
+    const rekapOpts = {
       ...optRekap,
-      startY: y,
       head: rekapHead,
       body: rekapBody,
       headStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: "bold", halign: "center", valign: "middle", lineColor: [0, 0, 0], lineWidth: .18, fontSize: rekapHeadFontSize },
       bodyStyles: { valign: "middle", lineColor: [0, 0, 0], lineWidth: .18, textColor: [0, 0, 0], minCellHeight: 8, fontSize: rekapFontSize },
-    });
+    };
 
-    y = doc.lastAutoTable.finalY + 10;
+    if (chunkIdx > 0) {
+      // Ukur tinggi tabel ini dengan dokumen sementara
+      const tmp = new jsPDF({ unit: "mm", format: [forceLandscape ? 297 : 210, 5000] });
+      tmp.autoTable({ ...rekapOpts, startY: 0, margin: { left: 9, right: 9, top: 0, bottom: 0 } });
+      const tblH = (tmp.lastAutoTable ? tmp.lastAutoTable.finalY : 0) + 1;
+      const isLast = chunkIdx === chunks.length - 1;
+      // Tabel terakhir: wajib muat bersama catatan; jika tidak, turun ke halaman baru bersama catatannya
+      const need = tblH + (isLast && noteBoxH ? 6 + noteBoxH + 2 : 0);
+      const limit = forceLandscape ? 200 : pageLimit(doc);
+      const pageFull = (forceLandscape ? 200 : limitForPage(doc, doc.internal.getCurrentPageInfo().pageNumber + 1)) - 16;
+      if (y + need > limit && need <= pageFull) {
+        if (forceLandscape) doc.addPage('a4', 'landscape'); else doc.addPage();
+        y = 16;
+      }
+    }
+
+    doc.autoTable({ ...rekapOpts, startY: y });
+
+    y = doc.lastAutoTable.finalY + 6;
   });
 
-  if (!isRepeatOrder) {
+  // ================= CATATAN DI BAWAH REKAP HARGA (Tercetak di PDF) =================
+  let hasWinnerPdf = data.items.some(it => {
+    let winnerInfo = getWinner(it, data.vendors);
+    return num(it.prices[winnerInfo.index]) > 0;
+  });
+
+  let manualNote = data.buyerNote ? data.buyerNote.trim() : "";
+
+  if (hasWinnerPdf || manualNote) {
+    let combinedNotes = [];
+    combinedNotes.push("Catatan:");
+
+    if (hasWinnerPdf) {
+      combinedNotes.push("• Warna hijau pada Rekap Harga berarti harga pemenang sama dengan atau di bawah Harga PR.");
+      combinedNotes.push("• Warna kuning pada Rekap Harga berarti harga pemenang di atas Harga PR.");
+    }
+
+    if (manualNote) {
+      manualNote.split("\n").forEach(line => {
+        if (line.trim() !== "") combinedNotes.push("• " + line.trim());
+      });
+    }
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8.5);
+    let maxWidth = forceLandscape ? 277 : 192;
+
+    let formattedLines = [];
+    combinedNotes.forEach(text => {
+      let lines = doc.splitTextToSize(text, maxWidth - 6);
+      formattedLines.push(...lines);
+    });
+
+    let boxHeight = (formattedLines.length * 4.5) + 6;
+    let reqSpace = boxHeight + 10;
+
+    if (forceLandscape) {
+      y = checkPageBreakLandscape(doc, y, reqSpace);
+    } else {
+      y = checkPageBreak(doc, y, reqSpace);
+    }
+
+    doc.setDrawColor(220, 220, 220);
+    doc.setFillColor(249, 250, 251);
+    doc.rect(M, y, maxWidth, boxHeight, "FD");
+
+    let textY = y + 6;
+    doc.setTextColor(50, 50, 50);
+    formattedLines.forEach(line => {
+      if (line === "Catatan:") {
+        doc.setFont("helvetica", "bold");
+        doc.text(line, M + 3, textY);
+        doc.setFont("helvetica", "normal");
+      } else {
+        doc.text(line, M + 5, textY);
+      }
+      textY += 4.5;
+    });
+
+    y += boxHeight + 8;
+  }
+  // =================================================================================
+
+  // Mengembalikan orientasi kertas ke Portrait
+  if (forceLandscape) {
     doc.addPage('a4', 'portrait');
     y = 16;
   }
 
-
   // ===== 5. KESIMPULAN =====
-  let neededKesimpulan = 40; 
-  y = checkPageBreak(doc, y, neededKesimpulan); // Memastikan Judul & Tabel KESIMPULAN tidak terpisah
+  SIG_FROM = doc.internal.getCurrentPageInfo().pageNumber;
+  y = checkPageBreak(doc, y, 35);
+  SIG_FROM = doc.internal.getCurrentPageInfo().pageNumber;
+  const kesimpulanStartPage = SIG_FROM;
   y = sectionTitle(doc, "5. KESIMPULAN", y);
 
   const kesimpulanHead = [
@@ -1544,7 +2123,7 @@ async function buildPdf(data) {
       { content: it.item, styles: { halign: 'center' } },
       { content: it.material, styles: { halign: 'center' } },
       { content: it.description, styles: { halign: 'left' } },
-      { content: it.qty, styles: { halign: 'center' } },
+      { content: idr(q), styles: { halign: 'center' } },
       { content: it.uom, styles: { halign: 'center' } },
       { content: displayName, styles: { halign: 'center', fontStyle: 'bold' } },
       { content: unit > 0 ? idr(unit) : "-", styles: { halign: 'center' } },
@@ -1556,177 +2135,77 @@ async function buildPdf(data) {
     ];
   });
 
-  let kesimpulanFontSize = 7.5;
-  let kesimpulanHeadFontSize = 8.0;
+  let kesimpulanFontSize = 6.0;
+  let kesimpulanHeadFontSize = 6.5;
 
   doc.autoTable({
-    ...tableOptions(kesimpulanFontSize),
+    ...tableOptionsKesimpulan(kesimpulanFontSize),
     startY: y,
     head: kesimpulanHead,
     body: kesimpulanBody,
     headStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: "bold", halign: "center", valign: "middle", lineColor: [0, 0, 0], lineWidth: .18, fontSize: kesimpulanHeadFontSize },
-    bodyStyles: { valign: "middle", lineColor: [0, 0, 0], lineWidth: .18, textColor: [0, 0, 0], minCellHeight: 8, fontSize: kesimpulanFontSize }
+    bodyStyles: { valign: "middle", lineColor: [0, 0, 0], lineWidth: .18, textColor: [0, 0, 0], minCellHeight: 8, fontSize: kesimpulanFontSize },
+    columnStyles: {
+      0: { cellWidth: 17, halign: 'center' },
+      1: { cellWidth: 10, halign: 'center' },
+      2: { cellWidth: 16, halign: 'center' },
+      3: { cellWidth: 'auto', halign: 'left' },
+      4: { cellWidth: 11, halign: 'center' },
+      5: { cellWidth: 10, halign: 'center' },
+      6: { cellWidth: 20, halign: 'center', fontStyle: 'bold' },
+      7: { cellWidth: 14, halign: 'center' },
+      8: { cellWidth: 15, halign: 'center' },
+      9: { cellWidth: 15, halign: 'center' },
+      10: { cellWidth: 14, halign: 'center' },
+      11: { cellWidth: 16, halign: 'center' },
+      12: { cellWidth: 13, halign: 'center' }
+    }
   });
+  const kesimpulanEndPage = doc.internal.getNumberOfPages();
+  SIG_TO = kesimpulanEndPage;
   y = (doc.lastAutoTable ? doc.lastAutoTable.finalY : y) + 8;
 
-
-  // FUNGSI GLOBAL GAMBAR GRID (PADI) AGAR SELURUH UKURAN GAMBAR 100% IDENTIK
-  const drawGrid = async (title, itemsArray, currentY) => {
-    if (!itemsArray || itemsArray.length === 0) return currentY;
-
-    const layout = getPadiGridLayout(itemsArray.length);
-    let tmpY = currentY;
-
-    if (title) {
-        doc.setFont("helvetica", "bold");
-        doc.setFontSize(8);
-        doc.text(title, M, tmpY);
-        tmpY += 5;
-    }
-
-    for (let rowStart = 0; rowStart < itemsArray.length; rowStart += layout.columns) {
-      const chunk = itemsArray.slice(rowStart, rowStart + layout.columns);
-      const rowHasImage = chunk.some(item => item.image);
-
-      let maxTextExtra = 0;
-      for (const item of chunk) {
-        const textH = estimatePadiTextHeight(doc, item, layout.textW);
-        if (textH > maxTextExtra) maxTextExtra = textH;
-      }
-
-      let imgH = 0;
-      if (rowHasImage) {
-        // Karena kita sudah kalkulasi PageBreak di awal, kita tidak paksa auto-tambah halaman di sini
-        imgH = layout.defaultImgH; 
-      } 
-
-      const rowY = tmpY;
-      let actualMaxH = 0;
-
-      for (let c = 0; c < chunk.length; c++) {
-        const item = chunk[c];
-        const cellX = M + (c * layout.cellW);
-        let currY = rowY;
-
-        if (item.image) {
-          const imgRes = await addImage(
-            doc,
-            item.image,
-            cellX,
-            currY,
-            layout.imageW,
-            imgH,
-            "left",
-            "top"
-          );
-          currY += imgRes.h + 2;
-        }
-
-        doc.setFont("helvetica", "normal");
-        doc.setFontSize(6.5);
-        doc.setTextColor(0, 0, 0);
-
-        if (item.date) {
-          doc.text(`Tgl Screenshoot : ${formatDateLong(item.date)}`, cellX, currY + 3);
-          currY += 4;
-        }
-
-        const finalLink = item.link ? item.link.trim() : "";
-        if (finalLink.length > 0) {
-          const lines = doc.splitTextToSize(finalLink, layout.textW);
-
-          doc.text("Link PADI :", cellX, currY + 3);
-          currY += 4;
-          doc.text(lines, cellX, currY + 3);
-
-          const urlToOpen = finalLink.startsWith("http") ? finalLink : "https://" + finalLink;
-          doc.link(cellX, currY, layout.textW, Math.max(5, lines.length * 3), { url: urlToOpen });
-
-          currY += (lines.length * 3) + 2;
-        }
-
-        const finalCellH = currY - rowY;
-        if (finalCellH > actualMaxH) actualMaxH = finalCellH;
-      }
-
-      tmpY += actualMaxH + 5;
-    }
-    return tmpY;
+  // ===== 6. DATA PRODUK DAN LINK PADI =====
+  let showTablePadi = data.items.length > 1;
+  const padiTitle = {
+    h: () => 6,
+    draw: async (d, yy) => sectionTitle(d, "6. DATA PRODUK DAN LINK PADI", yy)
   };
 
-
-  let showTablePadi = data.items.length > 1;
-  const firstPadiEntry = (data.padiDataList && data.padiDataList.length > 0) ? data.padiDataList[0] : null;
-
-  if (firstPadiEntry) {
-    y = checkPageBreak(doc, y, 35);
-  } else {
-    y = checkPageBreak(doc, y, 20);
+  if (data.padiDataList.length === 0) {
+    y = checkPageBreak(doc, y, 15);
+    y = sectionTitle(doc, "6. DATA PRODUK DAN LINK PADI", y);
   }
-
-  y = sectionTitle(doc, "6. DATA PRODUK DAN LINK PADI", y);
 
   for (let i = 0; i < data.padiDataList.length; i++) {
     let u = data.padiDataList[i];
-    
-    // PERBAIKAN: Hitung Tinggi Tabel + Tinggi Gambar sekaligus!
-    let estTableH = showTablePadi ? estimatePadiTableHeight(doc, u.itemsList, showTablePadi) + 4 : 0;
-    
-    let validPembanding = u.pembanding.filter(p => p.image || p.link || p.date);
+
+    let validPembanding = u.pembanding.filter(p => p.image || p.link);
     let validPemenang = [];
-    if (u.pemenang && (u.pemenang.image || u.pemenang.link || u.pemenang.date)) validPemenang.push(u.pemenang);
-    
-    let estImageH = 0;
-    if (data.procurementType === "repeat") {
-       estImageH = estimatePadiGridHeight(doc, "", validPemenang);
-    } else {
-       if (validPembanding.length > 0) estImageH += estimatePadiGridHeight(doc, "VENDOR PEMBANDING:", validPembanding);
-       if (validPemenang.length > 0) estImageH += estimatePadiGridHeight(doc, "VENDOR PEMENANG:", validPemenang);
-    }
-    
-    // Cek Page Break untuk KEDUANYA (Tabel & Baris Pertama Gambar). 
-    // +15 sebagai margin aman agar tidak pernah terpisah halamannya
-    y = checkPageBreak(doc, y, estTableH + Math.min(estImageH, 50) + 15);
+    if (u.pemenang && (u.pemenang.image || u.pemenang.link)) validPemenang.push(u.pemenang);
 
-    if (showTablePadi) {
-      doc.autoTable({
-        ...tableOptions(8.5),
-        startY: y,
-        head: [["NO PR", "ITEM", "MATERIAL", "DESKRIPSI", "QTY", "UOM", "PLANT"]],
-        body: u.itemsList.map(it => [it.noPr, it.item, it.material, it.description, it.qty, it.uom, it.plant]),
-        headStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: "bold", halign: "center", valign: "middle", lineColor: [0, 0, 0], lineWidth: 0.18 },
-        bodyStyles: { valign: "middle", textColor: [0, 0, 0], lineColor: [0, 0, 0], lineWidth: 0.18, cellPadding: 2 },
-        columnStyles: {
-          0: { halign: "center", cellWidth: 23 },
-          1: { halign: "center", cellWidth: 12 },
-          2: { halign: "center", cellWidth: 25 },
-          3: { halign: "left", cellWidth: 76 },
-          4: { halign: "center", cellWidth: 10 },
-          5: { halign: "center", cellWidth: 12 },
-          6: { halign: "center", cellWidth: 34 }
-        }
-      });
-      y = (doc.lastAutoTable ? doc.lastAutoTable.finalY : y) + 4;
-    }
+    // Grup 1: tabel + vendor pembanding (selalu satu halaman). Grup 2: vendor pemenang.
+    const g1 = [], g2 = [];
+    if (showTablePadi) g1.push(tableBlock(u.itemsList));
 
     if (data.procurementType === "repeat") {
-      // Menggunakan Grid yang sama persis seperti Tidak Repeat agar ukurannya seragam
-      if (validPemenang.length > 0) {
-          y = await drawGrid("", validPemenang, y);
-      }
+      if (validPemenang.length > 0) g1.push(await gridBlock(doc, validPemenang));
     } else {
       if (validPembanding.length > 0) {
-          y = await drawGrid("VENDOR PEMBANDING:", validPembanding, y);
+        g1.push(seqBlock([textBlock("VENDOR PEMBANDING:", 8, true, 5), await gridBlock(doc, validPembanding)]));
       }
       if (validPemenang.length > 0) {
-          y = await drawGrid("VENDOR PEMENANG:", validPemenang, y);
+        g2.push(seqBlock([textBlock("VENDOR PEMENANG:", 8, true, 5), await gridBlock(doc, validPemenang)]));
       }
     }
+
+    const groups = [g1, g2].filter(g => g.length > 0);
+    if (groups.length === 0) continue;
+    y = await placeGroups(doc, y, groups, i === 0 ? padiTitle : null);
   }
 
-  // Merender footer pada semua halaman menggunakan tracking orientasi
-  const totalPages = doc.internal.getNumberOfPages();
-  for (let i = 1; i <= totalPages; i++) {
+  // Kotak TTD hanya dicetak di halaman yang memuat bagian 5. KESIMPULAN
+  for (let i = kesimpulanStartPage; i <= kesimpulanEndPage; i++) {
     let isLandscape = pageOrientations[i - 1] === 'landscape';
     await drawFooterOnPage(doc, i, data, isLandscape);
   }
@@ -1750,8 +2229,9 @@ async function updatePreview() {
       if ($("pdfPreview")) $("pdfPreview").src = lastBlobUrl + "#toolbar=0";
       if ($("previewStatus")) $("previewStatus").textContent = "";
     } catch (err) {
-      console.error(err);
-      if ($("previewStatus")) $("previewStatus").textContent = "Preview gagal: " + err.message;
+      console.error("Gagal merender Preview:", err);
+      if ($("previewStatus")) $("previewStatus").textContent = "Preview Gagal. Amankan via EXPORT JSON.";
+      showError(`Gagal membuat Preview PDF (Error: ${err.message}). Silakan simpan data Anda menggunakan tombol EXPORT JSON.`);
     }
   }, 400);
 }
@@ -1762,7 +2242,7 @@ function bindInputs() {
   if ($("addItemBtn")) {
     $("addItemBtn").onclick = () => {
       state.items.push(blankItem());
-      renderRequisition(); renderHistoryPOs(); renderPadiData(); renderPriceRows(); sync();
+      renderRequisition(); renderHistoryPOs(); renderPadiData(); syncVendorsFromParticipants(); renderPriceRows(); sync();
     };
   }
 
@@ -1777,7 +2257,7 @@ function bindInputs() {
   if ($("customFileName")) {
     $("customFileName").addEventListener("input", (e) => {
       state.fileName = e.target.value;
-      saveToLocal(); // Simpan ke local storage tiap kali ngetik
+      saveToLocal();
     });
   }
 
@@ -1788,8 +2268,34 @@ function bindInputs() {
     }
   };
 
+  if ($("exportJsonBtn")) {
+    $("exportJsonBtn").onclick = exportJSON;
+  }
+
+  if ($("importJsonBtn")) {
+    $("importJsonBtn").onclick = () => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = ".json";
+      input.onchange = e => {
+        if (e.target.files.length) importJSON(e.target.files[0]);
+      };
+      input.click();
+    };
+  }
+
+  // Blokir Preview PDF saat ada warning harga seri
   if ($("previewBtn")) {
     $("previewBtn").onclick = () => {
+      const hasTie = state.items.some(it => getWinner(it, state.vendors).isTie);
+      if (hasTie) {
+        if ($("previewColumn")) $("previewColumn").style.display = "none";
+        if ($("mainLayout")) $("mainLayout").classList.add("mode-input");
+        showError("Terdapat warning harga seri (sama murah). Preview & pembuatan PDF tidak dapat dilakukan. Silakan simpan pekerjaan Anda menggunakan tombol EXPORT JSON.");
+        if ($("errors")) $("errors").scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+
       showErrors([]);
       sync();
 
@@ -1811,52 +2317,51 @@ function bindInputs() {
     };
   }
 
+  // Blokir Download PDF saat ada error/warning + arahan EXPORT JSON
   if ($("downloadBtn")) {
     $("downloadBtn").onclick = async () => {
-      const e = validate(); showErrors(e); if (e.length) return;
-      const doc = await buildPdf(getData());
+      const e = validate();
+      showErrors(e);
+      if (e.length) {
+        if ($("errors")) $("errors").scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
 
-      let defaultFileName = (state.items.length > 0 && state.items[0].noPr) ? state.items[0].noPr : "dokumen";
-      // PERBAIKAN: Menggunakan nama custom jika diisi
-      let finalFileName = state.fileName && state.fileName.trim() !== "" ? state.fileName.trim() : `Pengadaan_PADI_UMKM_${defaultFileName}`;
-      if (!finalFileName.toLowerCase().endsWith(".pdf")) finalFileName += ".pdf";
+      try {
+        const doc = await buildPdf(getData());
 
-      doc.save(finalFileName);
+        let defaultFileName = (state.items.length > 0 && state.items[0].noPr) ? state.items[0].noPr : "dokumen";
+        let finalFileName = state.fileName && state.fileName.trim() !== "" ? state.fileName.trim() : `Pengadaan_PADI_UMKM_${defaultFileName}`;
+        if (!finalFileName.toLowerCase().endsWith(".pdf")) finalFileName += ".pdf";
+
+        doc.save(finalFileName);
+      } catch (err) {
+        console.error("Gagal Download PDF:", err);
+        showError(`Sistem Gagal Membuat PDF (Error: ${err.message}). Silakan simpan data Anda menggunakan tombol EXPORT JSON.`);
+        if ($("errors")) $("errors").scrollIntoView({ behavior: "smooth", block: "start" });
+      }
     };
   }
 
-  const actionsDiv = document.querySelector('.actions');
-  if (actionsDiv) {
-    if (!$("exportJsonBtn")) {
-      const btnExport = document.createElement("button");
-      btnExport.id = "exportJsonBtn";
-      btnExport.type = "button";
-      btnExport.className = "secondary";
-      btnExport.textContent = "EXPORT JSON";
-      btnExport.onclick = exportJSON;
-      actionsDiv.insertBefore(btnExport, $("previewBtn"));
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Enter") {
+      if (e.target.tagName === "TEXTAREA") return;
+
+      if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") {
+        e.preventDefault();
+        const focusable = Array.from(document.querySelectorAll('input:not([type="hidden"]), select, textarea, button'))
+          .filter(el => el.offsetParent !== null && !el.disabled);
+        const index = focusable.indexOf(e.target);
+        if (index > -1 && index < focusable.length - 1) {
+          focusable[index + 1].focus();
+        }
+      }
     }
-    if (!$("importJsonBtn")) {
-      const btnImport = document.createElement("button");
-      btnImport.id = "importJsonBtn";
-      btnImport.type = "button";
-      btnImport.className = "secondary";
-      btnImport.textContent = "IMPORT JSON";
-      btnImport.onclick = () => {
-        const input = document.createElement("input");
-        input.type = "file";
-        input.accept = ".json";
-        input.onchange = e => {
-          if (e.target.files.length) importJSON(e.target.files[0]);
-        };
-        input.click();
-      };
-      actionsDiv.insertBefore(btnImport, $("previewBtn"));
-    }
-  }
+  });
 }
 
 // Inisialisasi Aplikasi
+initExtraUI();
 renderSteps();
 bindInputs();
 
