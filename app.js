@@ -1898,29 +1898,18 @@ async function buildPdf(data) {
 
   y = sectionTitle(doc, "4. REKAP HARGA", y);
 
-  // Repeat Order hanya memiliki satu vendor, jadi jangan menambahkan kolom vendor kosong.
+  // Batas vendor per halaman; kolom kosong tidak ditambahkan pada tabel.
   let maxVendorsPerTable = isRepeatOrder ? 1 : (forceLandscape ? 4 : 2);
   let chunks = [];
   for (let c = 0; c < data.vendors.length; c += maxVendorsPerTable) {
     let vendorSlice = data.vendors.slice(c, c + maxVendorsPerTable);
-    if (!isRepeatOrder && vendorSlice.length > 0 && vendorSlice.length < maxVendorsPerTable) {
-      let deficit = maxVendorsPerTable - vendorSlice.length;
-      for (let i = 0; i < deficit; i++) {
-        vendorSlice.push("");
-      }
-    }
+    // Jangan menambahkan kolom vendor kosong. Jumlah kolom harus mengikuti
+    // peserta yang benar-benar berstatus "(Menawarkan)".
     chunks.push({ list: vendorSlice, start: c });
   }
   if (chunks.length === 0) {
-    let emptyList = [""];
-    if (!isRepeatOrder) {
-      if (forceLandscape) {
-        while (emptyList.length < 4) emptyList.push("");
-      } else {
-        while (emptyList.length < 2) emptyList.push("");
-      }
-    }
-    chunks.push({ list: emptyList, start: 0 });
+    // Tetap tampilkan satu kolom placeholder hanya jika belum ada vendor sama sekali.
+    chunks.push({ list: [""], start: 0 });
   }
 
   // Tentukan catatan warna dari harga pemenang yang benar-benar tampil di tabel.
