@@ -124,9 +124,9 @@ function fullRender() {
   renderParticipant();
   renderRequisition();
   renderHistoryPOs();
-  renderPadiData();
   syncVendorsFromParticipants();
   renderPriceRows();
+  renderPadiData();
   renderUploads();
   sync();
 }
@@ -148,7 +148,12 @@ function getUniquePOKeys() {
 
   let unique = Object.values(uniqueMap);
   if (unique.length === 0) {
-    unique.push({ key: "default", noPr: "-", material: "-", itemsList: [{ noPr: "-", item: "-", material: "-", description: "-", qty: "-", uom: "-", plant: "-" }] });
+    unique.push({
+      key: "default",
+      noPr: "-",
+      material: "-",
+      itemsList: [state.items[0] || { noPr: "-", item: "-", material: "-", description: "-", qty: "-", uom: "-", plant: "-", prices: [] }]
+    });
   }
   return unique;
 }
@@ -189,8 +194,6 @@ function getWinner(it, vendors) {
   };
 }
 
-// Repeat Order hanya memiliki satu vendor. Gunakan vendor pertama secara eksplisit
-// agar penentuan pemenang/warna konsisten di tabel web, preview, dan PDF.
 function getDisplayWinner(it, vendors, procurementType) {
   if (procurementType === "repeat") {
     const price = num((it.prices || [])[0]);
@@ -204,6 +207,112 @@ function getDisplayWinner(it, vendors, procurementType) {
     };
   }
   return getWinner(it, vendors);
+}
+
+// Menentukan vendor pemenang & daftar vendor pembanding per kelompok PR/Material
+// Hanya memasukkan vendor yang mengisi harga (> 0) pada kelompok tersebut
+function getGroupVendorSlots(u, vendors, procurementType) {
+  const safeVendors = vendors || [];
+  if (procurementType === "repeat") {
+    return {
+      winner: {
+        vendorIdx: 0,
+        name: (safeVendors[0] || "").trim()
+      },
+      comparators: []
+    };
+  }
+
+  // Hitung total harga per vendor pada item-item di kelompok PR/Material ini
+  const activeIndices = [];
+  const totalByVendor = {};
+
+  safeVendors.forEach((v, vIdx) => {
+    let sumPrice = 0;
+    let hasPositive = false;
+    (u.itemsList || []).forEach(it => {
+      const p = num((it.prices || [])[vIdx]);
+      if (p > 0) {
+        hasPositive = true;
+        sumPrice += p;
+      }
+    });
+    if (hasPositive) {
+      activeIndices.push(vIdx);
+      totalByVendor[vIdx] = sumPrice;
+    }
+  });
+
+  if (activeIndices.length === 0) {
+    return {
+      winner: { vendorIdx: -1, name: "" },
+      comparators: []
+    };
+  }
+
+  // Ambil pemenang dari item pertama yang memiliki harga > 0
+  let winnerIdx = activeIndices[0];
+  const firstPricedItem = (u.itemsList || []).find(it => (it.prices || []).some(p => num(p) > 0));
+  if (firstPricedItem) {
+    const w = getWinner(firstPricedItem, safeVendors);
+    if (w.price > 0 && activeIndices.includes(w.index)) {
+      winnerIdx = w.index;
+    }
+  } else {
+    let minSum = Infinity;
+    activeIndices.forEach(idx => {
+      if (totalByVendor[idx] < minSum) {
+        minSum = totalByVendor[idx];
+        winnerIdx = idx;
+      }
+    });
+  }
+
+  const comparators = activeIndices
+    .filter(idx => idx !== winnerIdx)
+    .map(idx => ({
+      vendorIdx: idx,
+      name: (safeVendors[idx] || "").trim() || `Vendor ${idx + 1}`
+    }));
+
+  return {
+    winner: {
+      vendorIdx: winnerIdx,
+      name: (safeVendors[winnerIdx] || "").trim() || `Vendor ${winnerIdx + 1}`
+    },
+    comparators
+  };
+}
+
+// Sinkronkan state.padiData agar slot pembanding terkunci sesuai vendor aktif (> 0)
+function syncPadiDataSlots() {
+  if (!state.padiData) state.padiData = {};
+  const uniquePOs = getUniquePOKeys();
+
+  uniquePOs.forEach(u => {
+    if (!state.padiData[u.key] || !state.padiData[u.key].pemenang) {
+      state.padiData[u.key] = { pemenang: { link: "", image: null }, pembanding: [] };
+    }
+    const pd = state.padiData[u.key];
+    if (!Array.isArray(pd.pembanding)) pd.pembanding = [];
+
+    const slots = getGroupVendorSlots(u, state.vendors, state.procurementType);
+    const oldList = [...pd.pembanding];
+
+    pd.pembanding = slots.comparators.map((comp, idx) => {
+      // Pertahankan gambar & link jika vendorIdx cocok, atau fallback ke urutan sebelumnya
+      const matched = oldList.find(o => o && o.vendorIdx === comp.vendorIdx) || oldList[idx] || {};
+      return {
+        vendorIdx: comp.vendorIdx,
+        vendorName: comp.name,
+        link: matched.link || "",
+        image: matched.image || null
+      };
+    });
+
+    pd.pemenang.vendorIdx = slots.winner.vendorIdx;
+    pd.pemenang.vendorName = slots.winner.name;
+  });
 }
 
 // NAVIGASI SIDEBAR (KLIK UNTUK SCROLL + AUTO-HIGHLIGHT SAAT SCROLL)
@@ -403,6 +512,8 @@ function syncVendorsFromParticipants() {
     });
     if (poVendorChanged) renderPriceRows();
   }
+
+  renderPadiData();
 }
 
 function setProcurement(type) {
@@ -425,11 +536,11 @@ function setProcurement(type) {
   renderParticipant();
   renderRequisition();
   renderHistoryPOs();
-  renderPadiData();
 
   syncVendorsFromParticipants();
 
   renderPriceRows();
+  renderPadiData();
   sync();
 }
 
@@ -440,10 +551,10 @@ function setParticipantMode(mode) {
   renderParticipant();
   syncVendorsFromParticipants();
   renderPriceRows();
+  renderPadiData();
   sync();
 }
 
-// Urutan status peserta: (Menawarkan) -> (Menawarkan tetapi tidak sesuai) -> (Tidak Menawarkan)
 function getParticipantStatusOrder(notes) {
   const n = String(notes || "").trim();
   if (n === "(Menawarkan)") return 1;
@@ -588,9 +699,7 @@ function renderParticipant() {
   }
 }
 
-// Area paste besar + tombol kecil untuk pilih file dari laptop
 function uploadMarkup(id, label, data) {
-  // Area TTD tetap dapat menerima Ctrl+V meskipun gambar sebelumnya sudah terpasang.
   if (data) return `<div class="image-preview paste-target" id="${id}" tabindex="0" title="Klik area ini lalu tekan CTRL+V untuk mengganti gambar"><img src="${data}" alt="${esc(label)}"><div><small>Klik area ini lalu CTRL+V untuk mengganti gambar</small></div><button class="remove-image" type="button" onclick="removeImage('${id}')">Hapus</button></div>`;
 
   return `<div class="upload paste-target" id="${id}" tabindex="0" title="Klik area ini lalu tekan CTRL+V untuk Paste gambar">
@@ -612,12 +721,10 @@ function processImageFile(file, callback) {
   const r = new FileReader();
   r.onload = (e) => {
     const original = e.target.result;
-    // JPEG dipakai apa adanya (tanpa kompresi ulang). PNG kecil/sedang juga apa adanya (lossless).
     if (file.type === "image/jpeg" || (file.type === "image/png" && file.size <= 3 * 1024 * 1024)) {
       callback(original);
       return;
     }
-    // PNG besar, WEBP, GIF: konversi pada resolusi asli (piksel tidak diperkecil)
     const img = new Image();
     img.onload = () => {
       try {
@@ -653,7 +760,6 @@ function bindUpload(containerId, callback) {
     });
   }
 
-  // Klik area (termasuk area preview TTD) menjadikannya target paste aktif.
   el.addEventListener("click", () => {
     activeUploadBoxId = containerId;
     if (document.activeElement !== el) el.focus();
@@ -732,19 +838,6 @@ function removeImage(which) {
   renderUploads(); sync();
 }
 
-window.addPembanding = function (key) {
-  if (!state.padiData[key]) state.padiData[key] = { pemenang: { link: "", image: null }, pembanding: [] };
-  state.padiData[key].pembanding.push({ link: "", image: null });
-  renderPadiData(); sync();
-};
-
-window.removePembanding = function (key, idx) {
-  if (state.padiData[key] && state.padiData[key].pembanding) {
-    state.padiData[key].pembanding.splice(idx, 1);
-  }
-  renderPadiData(); sync();
-};
-
 function renderHistoryPOs() {
   let uniquePOs = getUniquePOKeys();
   let showTable = state.items.length > 1;
@@ -793,17 +886,18 @@ function renderHistoryPOs() {
   });
 }
 
-// Input tanggal screenshot dihilangkan pada repeat & non-repeat (pembanding & pemenang)
+// Render bagian 6 (Data Produk & Link PaDi):
+// - Vendor pembanding terkunci otomatis per PR/Material (hanya vendor dengan harga > 0 di Rekap Harga)
+// - Pembanding disusun ke samping maks 3 kolom, turun ke bawah jika > 3
+// - Nama vendor pembanding dan pemenang diambil otomatis dari Rekap Harga
 function renderPadiData() {
-  if (!state.padiData) state.padiData = {};
+  syncPadiDataSlots();
   let uniquePOs = getUniquePOKeys();
 
   $("padiUpload").innerHTML = uniquePOs.map((u, i) => {
-    if (!state.padiData[u.key] || !state.padiData[u.key].pemenang) {
-      state.padiData[u.key] = { pemenang: { link: "", image: null }, pembanding: [] };
-    }
     let pd = state.padiData[u.key];
     let showTable = state.items.length > 1;
+    const winnerName = (pd.pemenang && pd.pemenang.vendorName) ? pd.pemenang.vendorName.trim() : "";
 
     let html = `
       <div class="item-card">
@@ -841,6 +935,7 @@ function renderPadiData() {
 
     if (state.procurementType === "repeat") {
       html += `
+        ${winnerName ? `<div style="font-weight:700; font-size:11.5px; color:var(--ink); margin-bottom:8px;">VENDOR: ${esc(winnerName)}</div>` : ""}
         <div class="grid" style="grid-template-columns: 1fr; margin-bottom:12px;">
           <label>Link / URL Referensi
             <input type="text" data-padi-key="${u.key}" data-padi-type="pemenang" data-padi-field="link" value="${esc(pd.pemenang.link)}" placeholder="https://padiumkm.id/product/...">
@@ -852,32 +947,39 @@ function renderPadiData() {
       </div>`;
     } else {
       html += `
-        <div style="margin-top:14px;">
-          <div style="font-weight:700; font-size:11px; color:var(--muted);">VENDOR PEMBANDING</div>
+        <div style="margin-top:8px;">
+          <div style="font-weight:700; font-size:11px; color:var(--muted);">VENDOR PEMBANDING (${pd.pembanding.length})</div>
         </div>
 
-        ${pd.pembanding.map((pmb, idx) => `
-          <div style="border-left:3px solid var(--line); padding-left:12px; margin-top:12px; padding-bottom:5px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-              <b style="font-size:11px; color:var(--ink);">Pembanding ${idx + 1}</b>
-              <button type="button" class="remove-row" onclick="removePembanding('${u.key}', ${idx})">Hapus</button>
-            </div>
-            <div class="grid" style="grid-template-columns: 1fr; margin-bottom:8px;">
-              <label>Link / URL Referensi
-                <input type="text" data-padi-key="${u.key}" data-padi-type="pembanding" data-padi-idx="${idx}" data-padi-field="link" value="${esc(pmb.link)}" placeholder="https://padiumkm.id/product/...">
-              </label>
-            </div>
-            <div id="padi_upload_container_${i}_pembanding_${idx}">
-              ${uploadMarkup(`padiPO_${i}_pembanding_${idx}`, "SCREENSHOT PEMBANDING (Klik lalu CTRL+V)", pmb.image)}
-            </div>
+        ${pd.pembanding.length > 0 ? `
+          <div class="pembanding-grid">
+            ${pd.pembanding.map((pmb, idx) => `
+              <div class="pembanding-card">
+                <div style="margin-bottom:8px;">
+                  <div style="font-size:10px; font-weight:600; color:var(--muted);">Pembanding ${idx + 1}</div>
+                  <div style="font-size:12px; font-weight:700; color:var(--ink); margin-top:2px;">${esc(pmb.vendorName || "-")}</div>
+                </div>
+                <div style="margin-bottom:8px;">
+                  <label>Link / URL Referensi
+                    <input type="text" data-padi-key="${u.key}" data-padi-type="pembanding" data-padi-idx="${idx}" data-padi-field="link" value="${esc(pmb.link)}" placeholder="https://padiumkm.id/product/...">
+                  </label>
+                </div>
+                <div id="padi_upload_container_${i}_pembanding_${idx}">
+                  ${uploadMarkup(`padiPO_${i}_pembanding_${idx}`, "SCREENSHOT PEMBANDING (Klik lalu CTRL+V)", pmb.image)}
+                </div>
+              </div>
+            `).join("")}
           </div>
-        `).join("")}
+        ` : `
+          <div style="font-size:11px; color:var(--muted); margin-top:6px; font-style:italic;">
+            Belum ada vendor pembanding (isi harga lebih dari 1 vendor pada Rekap Harga untuk memunculkan vendor pembanding).
+          </div>
+        `}
 
-        <div style="margin-top:14px;">
-          <button type="button" class="small-btn" onclick="addPembanding('${u.key}')">+ TAMBAH PEMBANDING</button>
+        <div style="margin-top:18px; padding-top:12px; border-top:1px dashed var(--line);">
+          <div style="font-weight:700; font-size:11px; color:var(--ink);">VENDOR PEMENANG</div>
+          <div style="font-weight:700; font-size:12.5px; color:var(--ink); margin-top:2px;">${esc(winnerName || "-")}</div>
         </div>
-
-        <div style="margin-top:18px; padding-top:12px; border-top:1px dashed var(--line); font-weight:700; font-size:11px; color:var(--ink);">VENDOR PEMENANG</div>
         <div class="grid" style="grid-template-columns: 1fr; margin-bottom:12px; margin-top:8px;">
           <label>Link / URL Referensi
             <input type="text" data-padi-key="${u.key}" data-padi-type="pemenang" data-padi-field="link" value="${esc(pd.pemenang.link)}" placeholder="https://padiumkm.id/product/...">
@@ -1093,8 +1195,6 @@ function renderPriceRows() {
       let isWinner = (vIdx === winnerInfo.index && price > 0);
       let bg = "";
 
-      // Harga vendor pemenang dibandingkan dengan Valuation Price pada
-      // kedua jenis pengadaan, termasuk Repeat Order.
       if (isWinner) {
         bg = price > valPrice ? "background:#fef08a; font-weight:700;" : "background:#bbf7d0; font-weight:700;";
       }
@@ -1179,6 +1279,7 @@ function renderPriceRows() {
         });
       }
 
+      renderPadiData();
       sync();
     });
   });
@@ -1215,6 +1316,7 @@ function renderPriceRows() {
     el.addEventListener("input", () => {
       let [i, vIdx] = el.dataset.priceVendor.split("-");
       state.items[i].prices[vIdx] = el.value.replace(/[^\d-]/g, "");
+      renderPadiData();
       sync();
       updatePriceUI();
     });
@@ -1236,7 +1338,6 @@ function calcItemData(it, tax, vendors) {
   return { q, valuation, unit, totalExcl, totalIncl, savingUnit, savingTotal, prValue, winnerName: winner.name };
 }
 
-// Warning harga seri tanpa dropdown pilih pemenang + arahan EXPORT JSON
 function sync() {
   try {
     const taxEl = $("tax");
@@ -1329,8 +1430,6 @@ function sync() {
 
       let autoNoteDiv = document.getElementById("autoNoteBox");
       if (autoNoteDiv) {
-        // Catatan hanya menampilkan warna yang benar-benar muncul pada
-        // sel harga vendor pemenang di tabel Rekap Harga.
         let hasGreen = false;
         let hasYellow = false;
         state.items.forEach(it => {
@@ -1368,6 +1467,8 @@ function sync() {
 }
 
 function getData() {
+  syncPadiDataSlots();
+
   const syncedItems = JSON.parse(JSON.stringify(state.items));
   if (state.procurementType === "repeat") {
     const repeatVendor = state.participantMode === "name"
@@ -1398,10 +1499,10 @@ function getData() {
     })),
 
     padiDataList: getUniquePOKeys().map(u => {
-      let pd = state.padiData[u.key] || { pemenang: { link: "", image: null }, pembanding: [] };
+      let pd = state.padiData[u.key] || { pemenang: { link: "", image: null, vendorName: "" }, pembanding: [] };
       return {
         ...u,
-        pemenang: pd.pemenang || { link: "", image: null },
+        pemenang: pd.pemenang || { link: "", image: null, vendorName: "" },
         pembanding: pd.pembanding || []
       };
     }),
@@ -1419,7 +1520,6 @@ function getData() {
   };
 }
 
-// Validasi termasuk pemblokiran PDF jika ada harga seri
 function validate() {
   const d = getData(), e = [];
   d.items.forEach((it, i) => {
@@ -1457,7 +1557,7 @@ function validate() {
       pd.pembanding.forEach((pmb, pidx) => {
         let m = pidx + 1;
         if (!pmb.image) {
-          e.push(`Data Produk & Link Baris #${n} (Pembanding ${m}): Screenshot produk pembanding wajib diupload.`);
+          e.push(`Data Produk & Link Baris #${n} (Pembanding ${m} - ${pmb.vendorName || "-"}): Screenshot produk pembanding wajib diupload.`);
         }
       });
     }
@@ -1468,7 +1568,6 @@ function validate() {
   return e;
 }
 
-// Tampilkan error + arahan simpan file JSON
 function showErrors(e) {
   if ($("errors")) {
     if (e.length) {
@@ -1516,13 +1615,13 @@ function tableOptionsRekap(fontSize) {
 // ===== LAYOUT HELPER: batas halaman, blok atomik, ukuran gambar adaptif =====
 const PAGE_TOP = 16;
 let ACTIVE_DOC = null;
-let SIG_FROM = Infinity; // halaman pertama yang memuat kotak TTD (Bagian 5)
-let SIG_TO = Infinity;   // halaman terakhir yang memuat kotak TTD
+let SIG_FROM = Infinity;
+let SIG_TO = Infinity;
 
 function limitForPage(doc, pn) {
   const h = doc.internal.pageSize.getHeight();
-  if (h < 250) return 200;                           // landscape
-  return (pn >= SIG_FROM && pn <= SIG_TO) ? 258 : 285; // portrait: sisakan ruang TTD hanya jika perlu
+  if (h < 250) return 200;
+  return (pn >= SIG_FROM && pn <= SIG_TO) ? 258 : 285;
 }
 function pageLimit(doc) { return limitForPage(doc, doc.internal.getCurrentPageInfo().pageNumber); }
 function bottomMargin(doc) { return doc.internal.pageSize.getHeight() - pageLimit(doc); }
@@ -1560,7 +1659,6 @@ function fitDims(d, maxW, maxH) {
   return { w: d.w * r, h: d.h * r };
 }
 
-// Blok = { h(scale) -> tinggi mm, draw(doc, y, scale) -> y baru }. scale hanya memengaruhi tinggi gambar.
 function seqBlock(blocks) {
   return {
     h: s => blocks.reduce((a, b) => a + b.h(s), 0),
@@ -1605,7 +1703,7 @@ function itemsTableOpts(items) {
     }
   };
 }
-// Ukur tinggi tabel secara akurat dengan dokumen sementara (satu halaman sangat tinggi)
+
 function tableBlock(items) {
   const tmp = new jsPDF({ unit: "mm", format: [210, 5000] });
   tmp.autoTable({ ...itemsTableOpts(items), startY: 0, margin: { left: 9, right: 9, top: 0, bottom: 0 } });
@@ -1625,23 +1723,28 @@ function gridLayoutFor(n) {
   return { columns, cellW, imageW: cellW - 4, textW: cellW - 4, maxImgH: columns === 1 ? 120 : (columns === 2 ? 95 : 80) };
 }
 
-// Grid gambar PADI: ukuran gambar dapat diskalakan (s) agar seluruh blok muat satu halaman
-async function gridBlock(doc, arr) {
+// Grid gambar PADI di PDF: menampilkan nama vendor (jika ada) di atas gambar + link PaDi
+async function gridBlock(doc, arr, showVendorName = false) {
   const L = gridLayoutFor(arr.length);
-  doc.setFont("helvetica", "normal"); doc.setFontSize(6.5);
   const cells = [];
   for (const it of arr) {
     const link = it.link ? it.link.trim() : "";
+    const vendorName = showVendorName && it.vendorName ? it.vendorName.trim() : "";
+    doc.setFont("helvetica", "bold"); doc.setFontSize(7.5);
+    const nameLines = vendorName ? doc.splitTextToSize(vendorName, L.textW) : [];
+    doc.setFont("helvetica", "normal"); doc.setFontSize(6.5);
+    const lines = link ? doc.splitTextToSize(link, L.textW) : [];
     cells.push({
-      it, link,
+      it, link, vendorName, nameLines,
       d: await imgDims(it.image),
-      lines: link ? doc.splitTextToSize(link, L.textW) : []
+      lines
     });
   }
   const rows = [];
   for (let i = 0; i < cells.length; i += L.columns) rows.push(cells.slice(i, i + L.columns));
+  const nameH = c => c.nameLines.length > 0 ? c.nameLines.length * 3.5 + 1.5 : 0;
   const textH = c => c.link ? 4 + c.lines.length * 3 + 2 : 0;
-  const cellH = (c, s) => (c.it.image && c.d ? fitDims(c.d, L.imageW, L.maxImgH * s).h + 2 : 0) + textH(c);
+  const cellH = (c, s) => nameH(c) + (c.it.image && c.d ? fitDims(c.d, L.imageW, L.maxImgH * s).h + 2 : 0) + textH(c);
   const rowH = (row, s) => Math.max(...row.map(c => cellH(c, s)));
 
   return {
@@ -1653,6 +1756,11 @@ async function gridBlock(doc, arr) {
           const cell = row[c];
           const cellX = 9 + c * L.cellW;
           let cy = y;
+          if (cell.nameLines.length > 0) {
+            doc.setFont("helvetica", "bold"); doc.setFontSize(7.5); doc.setTextColor(0, 0, 0);
+            doc.text(cell.nameLines, cellX, cy + 3);
+            cy += cell.nameLines.length * 3.5 + 1.5;
+          }
           if (cell.it.image) {
             const r = await addImage(doc, cell.it.image, cellX, cy, L.imageW, L.maxImgH * s, "left", "top");
             cy += r.h + 2;
@@ -1675,7 +1783,6 @@ async function gridBlock(doc, arr) {
   };
 }
 
-// Cari skala terbesar (<=1) agar blok muat di ruang 'avail'; 0 jika tidak muat meski sekecil minScale
 function fitScale(block, avail, minScale) {
   if (block.h(1) <= avail) return 1;
   if (block.h(minScale) > avail) return 0;
@@ -1683,8 +1790,8 @@ function fitScale(block, avail, minScale) {
   for (let i = 0; i < 24; i++) { const mid = (lo + hi) / 2; if (block.h(mid) <= avail) lo = mid; else hi = mid; }
   return lo;
 }
-const MIN_FILL = 0.55;  // gambar boleh mengecil sampai 55% untuk mengisi sisa halaman
-const MIN_FRESH = 0.45; // pada halaman baru boleh sampai 45% agar blok tetap utuh
+const MIN_FILL = 0.55;
+const MIN_FRESH = 0.45;
 
 function canPlace(doc, y, block) {
   const pn = doc.internal.getCurrentPageInfo().pageNumber;
@@ -1692,7 +1799,6 @@ function canPlace(doc, y, block) {
   return fitScale(block, limitForPage(doc, pn + 1) - PAGE_TOP, MIN_FRESH) > 0;
 }
 
-// Tempatkan satu blok secara utuh pada satu halaman (isi sisa halaman bila muat, jika tidak pindah halaman)
 async function placeBlock(doc, y, block) {
   let s = fitScale(block, pageLimit(doc) - y, MIN_FILL);
   if (!s) {
@@ -1702,8 +1808,6 @@ async function placeBlock(doc, y, block) {
   return block.draw(doc, y, s);
 }
 
-// groups = [[blok,...], ...]: seluruh grup ditaruh satu halaman; bila tidak mungkin, tiap grup dipisah
-// (blok dalam satu grup tidak pernah dipisah). lead = judul yang menempel pada grup pertama.
 async function placeGroups(doc, y, groups, lead) {
   const flat = groups.flat();
   const whole = seqBlock(lead ? [lead, ...flat] : flat);
@@ -1753,7 +1857,6 @@ function addImage(doc, dataUrl, x, y, maxW, maxH, alignX = "center", alignY = "t
   });
 }
 
-// Kotak TTD diperkecil (38x22 mm)
 async function drawFooterOnPage(doc, pageNum, data, isLandscape) {
   doc.setPage(pageNum);
 
@@ -1898,21 +2001,16 @@ async function buildPdf(data) {
 
   y = sectionTitle(doc, "4. REKAP HARGA", y);
 
-  // Batas vendor per halaman; kolom kosong tidak ditambahkan pada tabel.
   let maxVendorsPerTable = isRepeatOrder ? 1 : (forceLandscape ? 4 : 2);
   let chunks = [];
   for (let c = 0; c < data.vendors.length; c += maxVendorsPerTable) {
     let vendorSlice = data.vendors.slice(c, c + maxVendorsPerTable);
-    // Jangan menambahkan kolom vendor kosong. Jumlah kolom harus mengikuti
-    // peserta yang benar-benar berstatus "(Menawarkan)".
     chunks.push({ list: vendorSlice, start: c });
   }
   if (chunks.length === 0) {
-    // Tetap tampilkan satu kolom placeholder hanya jika belum ada vendor sama sekali.
     chunks.push({ list: [""], start: 0 });
   }
 
-  // Tentukan catatan warna dari harga pemenang yang benar-benar tampil di tabel.
   let hasGreenPdf = false;
   let hasYellowPdf = false;
   data.items.forEach(it => {
@@ -1923,7 +2021,6 @@ async function buildPdf(data) {
     else hasGreenPdf = true;
   });
 
-  // Tinggi kotak catatan dihitung sesuai jumlah keterangan warna yang akan dicetak.
   let noteBoxH = 0;
   {
     const hasColorNote = hasGreenPdf || hasYellowPdf;
@@ -2008,8 +2105,6 @@ async function buildPdf(data) {
           let totalStyle = { halign: 'center' };
 
           if (isWinner) {
-            // jsPDF-AutoTable membutuhkan warna RGB (array), bukan string HEX.
-            // Samakan warna sel PDF dengan warna tabel pada halaman web.
             let winColor = p > valPrice ? [254, 240, 138] : [187, 247, 208];
             cellStyle.fillColor = [...winColor];
             cellStyle.fontStyle = 'bold';
@@ -2039,13 +2134,12 @@ async function buildPdf(data) {
       body: rekapBody,
       headStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: "bold", halign: "center", valign: "middle", lineColor: [0, 0, 0], lineWidth: .18, fontSize: rekapHeadFontSize },
       bodyStyles: { valign: "middle", lineColor: [0, 0, 0], lineWidth: .18, textColor: [0, 0, 0], minCellHeight: 8, fontSize: rekapFontSize },
-      // Penguat pewarnaan saat AutoTable memproses baris PDF, termasuk Repeat Order.
       didParseCell: function (hook) {
         if (hook.section !== "body") return;
         const item = data.items[hook.row.index];
         if (!item) return;
         const win = getDisplayWinner(item, data.vendors, data.procurementType);
-        const vendorStartCol = 10; // 7 kolom utama + 3 kolom LAST PO
+        const vendorStartCol = 10;
         const vendorCol = hook.column.index;
         const localVendorIndex = Math.floor((vendorCol - vendorStartCol) / 2);
         const actualVendorIndex = chunk.start + localVendorIndex;
@@ -2058,12 +2152,10 @@ async function buildPdf(data) {
     };
 
     if (chunkIdx > 0) {
-      // Ukur tinggi tabel ini dengan dokumen sementara
       const tmp = new jsPDF({ unit: "mm", format: [forceLandscape ? 297 : 210, 5000] });
       tmp.autoTable({ ...rekapOpts, startY: 0, margin: { left: 9, right: 9, top: 0, bottom: 0 } });
       const tblH = (tmp.lastAutoTable ? tmp.lastAutoTable.finalY : 0) + 1;
       const isLast = chunkIdx === chunks.length - 1;
-      // Tabel terakhir: wajib muat bersama catatan; jika tidak, turun ke halaman baru bersama catatannya
       const need = tblH + (isLast && noteBoxH ? 6 + noteBoxH + 2 : 0);
       const limit = forceLandscape ? 200 : pageLimit(doc);
       const pageFull = (forceLandscape ? 200 : limitForPage(doc, doc.internal.getCurrentPageInfo().pageNumber + 1)) - 16;
@@ -2078,7 +2170,7 @@ async function buildPdf(data) {
     y = doc.lastAutoTable.finalY + 6;
   });
 
-  // ================= CATATAN DI BAWAH REKAP HARGA (Tercetak di PDF) =================
+  // ================= CATATAN DI BAWAH REKAP HARGA =================
   const hasColorNotePdf = hasGreenPdf || hasYellowPdf;
   let manualNote = data.buyerNote ? data.buyerNote.trim() : "";
 
@@ -2137,9 +2229,7 @@ async function buildPdf(data) {
 
     y += boxHeight + 8;
   }
-  // =================================================================================
 
-  // Mengembalikan orientasi kertas ke Portrait
   if (forceLandscape) {
     doc.addPage('a4', 'portrait');
     y = 16;
@@ -2240,18 +2330,17 @@ async function buildPdf(data) {
     let validPemenang = [];
     if (u.pemenang && (u.pemenang.image || u.pemenang.link)) validPemenang.push(u.pemenang);
 
-    // Grup 1: tabel + vendor pembanding (selalu satu halaman). Grup 2: vendor pemenang.
     const g1 = [], g2 = [];
     if (showTablePadi) g1.push(tableBlock(u.itemsList));
 
     if (data.procurementType === "repeat") {
-      if (validPemenang.length > 0) g1.push(await gridBlock(doc, validPemenang));
+      if (validPemenang.length > 0) g1.push(await gridBlock(doc, validPemenang, true));
     } else {
       if (validPembanding.length > 0) {
-        g1.push(seqBlock([textBlock("VENDOR PEMBANDING:", 8, true, 5), await gridBlock(doc, validPembanding)]));
+        g1.push(seqBlock([textBlock("VENDOR PEMBANDING:", 8, true, 5), await gridBlock(doc, validPembanding, true)]));
       }
       if (validPemenang.length > 0) {
-        g2.push(seqBlock([textBlock("VENDOR PEMENANG:", 8, true, 5), await gridBlock(doc, validPemenang)]));
+        g2.push(seqBlock([textBlock("VENDOR PEMENANG:", 8, true, 5), await gridBlock(doc, validPemenang, true)]));
       }
     }
 
@@ -2260,7 +2349,6 @@ async function buildPdf(data) {
     y = await placeGroups(doc, y, groups, i === 0 ? padiTitle : null);
   }
 
-  // Kotak TTD hanya dicetak di halaman yang memuat bagian 5. KESIMPULAN
   for (let i = kesimpulanStartPage; i <= kesimpulanEndPage; i++) {
     let isLandscape = pageOrientations[i - 1] === 'landscape';
     await drawFooterOnPage(doc, i, data, isLandscape);
@@ -2298,7 +2386,7 @@ function bindInputs() {
   if ($("addItemBtn")) {
     $("addItemBtn").onclick = () => {
       state.items.push(blankItem());
-      renderRequisition(); renderHistoryPOs(); renderPadiData(); syncVendorsFromParticipants(); renderPriceRows(); sync();
+      renderRequisition(); renderHistoryPOs(); syncVendorsFromParticipants(); renderPriceRows(); renderPadiData(); sync();
     };
   }
 
@@ -2340,7 +2428,6 @@ function bindInputs() {
     };
   }
 
-  // Blokir Preview PDF saat ada warning harga seri
   if ($("previewBtn")) {
     $("previewBtn").onclick = () => {
       const hasTie = state.items.some(it => getWinner(it, state.vendors).isTie);
@@ -2373,7 +2460,6 @@ function bindInputs() {
     };
   }
 
-  // Blokir Download PDF saat ada error/warning + arahan EXPORT JSON
   if ($("downloadBtn")) {
     $("downloadBtn").onclick = async () => {
       const e = validate();

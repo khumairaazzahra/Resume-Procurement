@@ -375,3 +375,42 @@ tr:last-child td { border-bottom: none; }
   .segmented:not(.sidebar-segmented) { flex-direction: column; }
   .preview-column { height: 600px; }
 }
+
+/* ================= GRID PEMBANDING PADI (MAKS 3 KOLOM) ================= */
+.pembanding-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.pembanding-card {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.pembanding-card .upload {
+  padding: 20px 10px;
+  gap: 8px;
+}
+
+.pembanding-card .image-preview img {
+  max-height: 120px;
+}
+
+@media (max-width: 900px) {
+  .pembanding-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .pembanding-grid {
+    grid-template-columns: 1fr;
+  }
+}
