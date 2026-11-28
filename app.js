@@ -1013,7 +1013,7 @@ function renderPadiData() {
     let pd = state.padiData[u.key];
     bindUpload(`padiPO_${i}_pemenang`, d => { pd.pemenang.image = d; renderPadiData(); sync(); });
     pd.pembanding.forEach((pmb, idx) => {
-      bindUpload(`padiPO_${i}_pembanding_${idx}`, d => { pmb.image = d; renderPadiData(); sync(); });
+      bindUpload(`padiPO_${i}_pembanding_${idx}`, d => { state.padiData[u.key].pembanding[idx].image = d; renderPadiData(); sync(); });
     });
   });
 }
