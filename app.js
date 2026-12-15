@@ -426,21 +426,16 @@ function syncVendorsFromParticipants() {
   }
 
   if (state.participantMode === "image") {
-    let targetLength = activeParticipants.length || 1;
-    if (state.vendors.length !== targetLength) {
-      let newVendors = [...state.vendors];
-      if (newVendors.length < targetLength) {
-        while (newVendors.length < targetLength) newVendors.push("");
-        state.items.forEach(it => {
-          while (it.prices.length < targetLength) it.prices.push("");
-        });
-      } else {
-        newVendors.splice(targetLength);
-        state.items.forEach(it => it.prices.splice(targetLength));
-      }
-      state.vendors = newVendors;
-      renderPriceRows();
+    // Pada mode upload gambar, jumlah peserta tidak menentukan jumlah kolom vendor.
+    // Vendor dikelola manual dari bagian Rekap Harga.
+    if (!Array.isArray(state.vendors) || state.vendors.length === 0) {
+      state.vendors = [""];
     }
+    state.items.forEach(it => {
+      if (!Array.isArray(it.prices)) it.prices = [];
+      while (it.prices.length < state.vendors.length) it.prices.push("");
+      if (it.prices.length > state.vendors.length) it.prices.length = state.vendors.length;
+    });
   } else {
     state.participantsText.forEach((p, i) => {
       if (!p._id) p._id = "pt_" + i + "_" + Date.now() + "_" + Math.random();
@@ -580,6 +575,7 @@ window.addParticipantText = function () {
   sortParticipantsText();
   renderParticipant();
   syncVendorsFromParticipants();
+  renderPadiData();
   sync();
 
   const newIdx = state.participantsText.indexOf(newItem);
@@ -591,6 +587,7 @@ window.removeParticipantText = function (idx) {
   state.participantsText.splice(idx, 1);
   renderParticipant();
   syncVendorsFromParticipants();
+  renderPadiData();
   sync();
 };
 
@@ -676,6 +673,7 @@ function renderParticipant() {
           renderParticipant();
         }
         syncVendorsFromParticipants();
+        renderPadiData();
         sync();
       });
     });
@@ -1259,9 +1257,33 @@ function renderPriceRows() {
         </tbody>
       </table>
     </div>
+    ${(!isRepeat && state.participantMode === "image") ? `
+      <div style="display:flex; justify-content:flex-end; margin-top:10px;">
+        <button type="button" class="small-btn" id="addManualVendorBtn">＋ TAMBAH KOLOM VENDOR</button>
+      </div>
+      <div style="font-size:10.5px; color:var(--muted); margin-top:6px;">
+        Nama vendor diisi langsung pada bagian atas setiap kolom Rekap Harga. Penambahan vendor tidak mengubah jumlah gambar peserta.
+      </div>
+    ` : ""}
   `;
 
   const container2 = $("priceRows");
+
+  const addManualVendorBtn = $("addManualVendorBtn");
+  if (addManualVendorBtn) {
+    addManualVendorBtn.addEventListener("click", () => {
+      state.vendors.push("");
+      state.items.forEach(it => {
+        if (!Array.isArray(it.prices)) it.prices = [];
+        it.prices.push("");
+      });
+      renderPriceRows();
+      renderPadiData();
+      sync();
+      const newVendorInput = $("priceRows")?.querySelector(`input[data-vendor-name="${state.vendors.length - 1}"]`);
+      if (newVendorInput) newVendorInput.focus();
+    });
+  }
 
   const newScrollEl = container2.querySelector(".table-scroll");
   if (newScrollEl) newScrollEl.scrollLeft = scrollPos;
