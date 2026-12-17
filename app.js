@@ -133,24 +133,29 @@ function fullRender() {
 // ===============================================================
 
 function getUniquePOKeys() {
-  let uniqueMap = {};
+  const uniqueMap = {};
+
   state.items.forEach(it => {
-    let noPr = (it.noPr || "").trim();
-    let mat = (it.material || "").trim();
-    let key = noPr + "|||" + mat;
-    if (noPr === "" && mat === "") return;
+    const noPr = (it.noPr || "").trim();
+    const itemNo = (it.item || "").trim();
+    const mat = (it.material || "").trim();
+
+    // Setiap kombinasi No. PR + No. Item + No. Material menjadi kelompok tersendiri.
+    const key = [noPr, itemNo, mat].join("|||");
+    if (noPr === "" && itemNo === "" && mat === "") return;
 
     if (!uniqueMap[key]) {
-      uniqueMap[key] = { key, noPr, material: mat, itemsList: [] };
+      uniqueMap[key] = { key, noPr, item: itemNo, material: mat, itemsList: [] };
     }
     uniqueMap[key].itemsList.push(it);
   });
 
-  let unique = Object.values(uniqueMap);
+  const unique = Object.values(uniqueMap);
   if (unique.length === 0) {
     unique.push({
       key: "default",
       noPr: "-",
+      item: "-",
       material: "-",
       itemsList: [state.items[0] || { noPr: "-", item: "-", material: "-", description: "-", qty: "-", uom: "-", plant: "-", prices: [] }]
     });
@@ -176,19 +181,24 @@ function getWinner(it, vendors) {
     }
   });
 
-  let isTie = tiedIndices.length > 1;
+  const isTie = tiedIndices.length > 1;
+  const hasManualWinner = isTie &&
+    it.manualWinnerIdx !== undefined &&
+    it.manualWinnerIdx !== null &&
+    tiedIndices.includes(Number(it.manualWinnerIdx));
 
-  if (isTie && it.manualWinnerIdx !== undefined && it.manualWinnerIdx !== null && tiedIndices.includes(it.manualWinnerIdx)) {
-    wIdx = it.manualWinnerIdx;
+  if (hasManualWinner) {
+    wIdx = Number(it.manualWinnerIdx);
   }
 
-  let tiedNames = tiedIndices.map(i => vendors[i] || `Vendor ${i + 1}`);
+  const tiedNames = tiedIndices.map(i => (vendors[i] || "").trim() || `Vendor ${i + 1}`);
 
   return {
     index: wIdx,
     price: min === Infinity ? 0 : min,
     name: vendors[wIdx] || "",
     isTie,
+    isResolved: !isTie || hasManualWinner,
     tiedNames,
     tiedIndices
   };
@@ -202,14 +212,15 @@ function getDisplayWinner(it, vendors, procurementType) {
       price,
       name: (vendors || [])[0] || "",
       isTie: false,
-      tiedNames: price > 0 ? [((vendors || [])[0] || "Vendor 1")] : [],
+      isResolved: true,
+      tiedNames: price > 0 ? [((vendors || [])[0] || "").trim() || "Vendor 1"] : [],
       tiedIndices: price > 0 ? [0] : []
     };
   }
   return getWinner(it, vendors);
 }
 
-// Menentukan vendor pemenang & daftar vendor pembanding per kelompok PR/Material
+// Menentukan vendor pemenang & daftar vendor pembanding per kelompok PR/Item/Material
 // Hanya memasukkan vendor yang mengisi harga (> 0) pada kelompok tersebut
 function getGroupVendorSlots(u, vendors, procurementType) {
   const safeVendors = vendors || [];
@@ -885,7 +896,7 @@ function renderHistoryPOs() {
 }
 
 // Render bagian 6 (Data Produk & Link PaDi):
-// - Vendor pembanding terkunci otomatis per PR/Material (hanya vendor dengan harga > 0 di Rekap Harga)
+// - Vendor pembanding terkunci otomatis per PR/Item/Material (hanya vendor dengan harga > 0 di Rekap Harga)
 // - Pembanding disusun ke samping maks 3 kolom, turun ke bawah jika > 3
 // - Nama vendor pembanding dan pemenang diambil otomatis dari Rekap Harga
 function renderPadiData() {
@@ -942,7 +953,7 @@ function renderPadiData() {
         <div id="padi_upload_container_${i}_pemenang">
           ${uploadMarkup(`padiPO_${i}_pemenang`, "SCREENSHOT PADI (Klik lalu CTRL+V)", pd.pemenang.image)}
         </div>
-      </div>`;
+      `;
     } else {
       html += `
         <div style="margin-top:8px;">
@@ -986,7 +997,7 @@ function renderPadiData() {
         <div id="padi_upload_container_${i}_pemenang">
           ${uploadMarkup(`padiPO_${i}_pemenang`, "SCREENSHOT PEMENANG (Klik lalu CTRL+V)", pd.pemenang.image)}
         </div>
-      </div>`;
+      `;
     }
 
     return html;
@@ -1203,6 +1214,18 @@ function renderPriceRows() {
        `;
     }).join("");
 
+    // Jika beberapa vendor memiliki harga terendah yang sama, buyer dapat memilih pemenang.
+    const winnerOptions = winnerInfo.tiedIndices || [];
+    const winnerControlHtml = winnerInfo.isTie
+      ? `<div style="min-width:175px;">
+          <select data-manual-winner="${i}" aria-label="Pilih vendor pemenang untuk baris ${i + 1}" style="width:100%; padding:6px; border:1px solid ${winnerInfo.isResolved ? "#86efac" : "#f87171"}; border-radius:5px; background:var(--surface); color:var(--ink); font-size:11px;">
+            <option value="" disabled ${!winnerInfo.isResolved ? "selected" : ""}>Pilih vendor pemenang</option>
+            ${winnerOptions.map(idx => `<option value="${idx}" ${winnerInfo.isResolved && idx === winnerInfo.index ? "selected" : ""}>${esc((state.vendors[idx] || "").trim() || `Vendor ${idx + 1}`)}</option>`).join("")}
+          </select>
+          <small style="display:block; margin-top:4px; color:${winnerInfo.isResolved ? "#15803d" : "#b91c1c"}; font-size:10px;">${winnerInfo.isResolved ? "Pemenang telah dipilih" : "Wajib pilih salah satu vendor"}</small>
+        </div>`
+      : `<span style="font-size:11px; color:var(--muted);">${winnerInfo.price > 0 ? esc((winnerInfo.name || "").trim() || `Vendor ${winnerInfo.index + 1}`) : "-"}</span>`;
+
     let statusLastPOHtml = isRepeat ? "" : `
     <td style="text-align:center; vertical-align:middle; min-width:80px;">
        <label style="cursor:pointer; font-weight:600; font-size:11px; display:flex; align-items:center; justify-content:center; gap:5px;"><input type="checkbox" data-po-toggle="${i}" ${it.hasLastPO ? "checked" : ""} style="width:14px; height:14px; margin:0; cursor:pointer;"> Ada</label>
@@ -1222,6 +1245,7 @@ function renderPriceRows() {
         ${statusLastPOHtml}
         ${lastPOHtml}
         ${vendorCells}
+        <td style="text-align:center; min-width:150px;">${winnerControlHtml}</td>
       </tr>
     `;
   }).join("");
@@ -1244,6 +1268,7 @@ function renderPriceRows() {
             ${isRepeat ? "" : `<th rowspan="2" style="text-align:center; min-width:90px;">STATUS<br>LAST PO</th>`}
             <th colspan="3" style="text-align:center;" title="Ketik manual atau gunakan kalender">LAST PO<br>(jika ada)<br><span style="font-size:9px; font-weight:normal; text-transform:none;">(Tanggal: Ketik/Kalender)</span></th>
             ${vendorHeaders}
+            <th rowspan="2" style="text-align:center; min-width:170px;">PEMENANG</th>
           </tr>
           <tr>
             <th style="text-align:center;">SATUAN</th>
@@ -1346,6 +1371,25 @@ function renderPriceRows() {
       let [i, vIdx] = el.dataset.priceVendor.split("-");
       let p = state.items[i].prices[vIdx];
       el.value = p ? idr(p) : "";
+      // Perbarui opsi pemenang setelah perubahan harga selesai diketik.
+      renderPriceRows();
+      renderPadiData();
+      sync();
+    });
+  });
+
+  container2.querySelectorAll("[data-manual-winner]").forEach(el => {
+    el.addEventListener("change", () => {
+      const itemIndex = Number(el.dataset.manualWinner);
+      if (el.value === "") return;
+      const selectedVendor = Number(el.value);
+      const winner = getWinner(state.items[itemIndex], state.vendors);
+      if (winner.tiedIndices.includes(selectedVendor)) {
+        state.items[itemIndex].manualWinnerIdx = selectedVendor;
+      }
+      renderPriceRows();
+      renderPadiData();
+      sync();
     });
   });
 }
@@ -1365,7 +1409,9 @@ function sync() {
     const taxEl = $("tax");
     const tax = num(taxEl ? taxEl.value : 11);
 
-    let tieWarningHtml = "";
+    let tieBlocksHtml = "";
+    let hasTie = false;
+    let hasUnresolvedTie = false;
 
     const rows = state.items.map((it, i) => {
       const q = num(it.qty), valuation = num(it.valuationPrice);
@@ -1375,15 +1421,49 @@ function sync() {
       const savingUnit = valuation - unit;
       const savingTotal = savingUnit * q, prValue = q * valuation;
 
-      if (winner.isTie) {
-        let names = winner.tiedNames.filter(n => n.trim() !== "").join(" dan ");
-        if (names) {
-          tieWarningHtml += `
-            <div style="margin-top: 8px; padding: 8px; background: #fff; border: 1px solid #fca5a5; border-radius: 4px;">
-                <span style="font-size:11px; font-weight:600;">Baris ${i + 1} (${esc(it.item) || '-'})</span> - Harga termurah sama di: <b>${esc(names)}</b>
-            </div>
+      if (winner.isTie && winner.tiedIndices.length > 1) {
+        hasTie = true;
+        if (!winner.isResolved) hasUnresolvedTie = true;
+
+        const itemCode = String(it.item || "").trim();
+        const noPrCode = String(it.noPr || "").trim();
+        const matCode = String(it.material || "").trim();
+        const rowLabel = itemCode
+          ? `Baris ${i + 1} — Item ${esc(itemCode)}`
+          : (noPrCode || matCode
+            ? `Baris ${i + 1} — ${esc(noPrCode || matCode)}`
+            : `Baris ${i + 1}`);
+
+        const radioName = `tie_winner_item_${i}`;
+        const tiedBullets = winner.tiedIndices.map((vIdx, idx) => {
+          const vLabel = esc(winner.tiedNames[idx] || `Vendor ${vIdx + 1}`);
+          return `<li style="margin-bottom:3px;">${vLabel}</li>`;
+        }).join("");
+
+        const radioChoices = winner.tiedIndices.map((vIdx, idx) => {
+          const vLabel = esc(winner.tiedNames[idx] || `Vendor ${vIdx + 1}`);
+          const checkedAttr = winner.isResolved && Number(winner.index) === Number(vIdx) ? "checked" : "";
+          return `
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13px; font-weight:400; color:#111827; margin-bottom:6px; user-select:none;">
+              <input type="radio" name="${radioName}" data-tie-radio-item="${i}" value="${vIdx}" ${checkedAttr} style="width:15px; height:15px; margin:0; cursor:pointer; accent-color:#18181b;">
+              <span>${vLabel}</span>
+            </label>
           `;
-        }
+        }).join("");
+
+        tieBlocksHtml += `
+          <div style="margin-top:12px;">
+            <div style="font-size:13px; font-weight:600; color:#111827; margin-bottom:8px;">${rowLabel}</div>
+            <div style="font-size:12.5px; color:#1f2937; margin-bottom:6px;">Harga terendah sama pada:</div>
+            <ul style="margin:0 0 12px 20px; padding:0; font-size:13px; color:#111827; list-style-type:disc;">
+              ${tiedBullets}
+            </ul>
+            <div style="font-size:12.5px; font-weight:600; color:#111827; margin-bottom:8px;">Pilih vendor pemenang:</div>
+            <div style="margin-bottom:4px;">
+              ${radioChoices}
+            </div>
+          </div>
+        `;
       }
 
       return { q, valuation, unit, totalExcl, totalIncl, savingUnit, savingTotal, prValue, winnerName: winner.name };
@@ -1439,14 +1519,36 @@ function sync() {
         priceRowsEl.parentNode.insertBefore(warnDiv, priceRowsEl.nextSibling);
       }
 
-      if (tieWarningHtml !== "") {
-        warnDiv.innerHTML = `<div style="background-color: #fef2f2; color: #991b1b; padding: 12px; border-radius: 4px; font-size: 11.5px; margin-top: 12px; margin-bottom: 4px; border: 1px solid #f87171;">
-          <b style="font-size:12px; display:flex; align-items:center; gap:6px;">⚠️ TERDAPAT HARGA SERI (SAMA MURAH)</b>
-          <div style="font-size: 10.5px; margin-top: 4px; opacity: 0.95;">Pembuatan PDF tidak dapat dilakukan selama masih ada harga seri. Silakan simpan pekerjaan Anda sementara dengan tombol <b>EXPORT JSON</b>:</div>
-          ${tieWarningHtml}
-        </div>`;
+      if (hasTie && tieBlocksHtml !== "") {
+        warnDiv.innerHTML = `
+          <div style="background:#ffffff; color:#111827; padding:16px 18px; border-radius:6px; margin-top:12px; margin-bottom:4px; border:1px solid #e5e7eb;">
+            <div style="font-size:13px; font-weight:700; color:#d97706; letter-spacing:0.2px; display:flex; align-items:center; gap:8px;">
+              <span>⚠️</span>
+              <span>TERDAPAT HARGA SERI</span>
+            </div>
+            ${tieBlocksHtml}
+            <div style="margin-top:14px; padding-top:12px; border-top:1px solid #e5e7eb; font-size:12px; color:#4b5563;">
+              Catatan: Mohon isi alasan pemilihan vendor pada kolom Catatan Tambahan (Opsional).
+            </div>
+          </div>
+        `;
         warnDiv.style.display = "block";
+
+        warnDiv.querySelectorAll("[data-tie-radio-item]").forEach(radio => {
+          radio.addEventListener("change", (e) => {
+            const itemIndex = Number(e.target.dataset.tieRadioItem);
+            const selectedVendor = Number(e.target.value);
+            const winner = getWinner(state.items[itemIndex], state.vendors);
+            if (winner.tiedIndices.includes(selectedVendor)) {
+              state.items[itemIndex].manualWinnerIdx = selectedVendor;
+            }
+            renderPriceRows();
+            renderPadiData();
+            sync();
+          });
+        });
       } else {
+        warnDiv.innerHTML = "";
         warnDiv.style.display = "none";
       }
 
@@ -1551,9 +1653,9 @@ function validate() {
     if (!it.valuationPrice || !Number.isFinite(num(it.valuationPrice))) e.push(`Barang #${n}: Valuation Price wajib diisi.`);
 
     const winner = getWinner(it, d.vendors);
-    if (winner.isTie) {
+    if (winner.isTie && !winner.isResolved) {
       let names = winner.tiedNames.filter(name => name.trim() !== "").join(" dan ");
-      e.push(`Barang #${n}: Terdapat harga seri (sama murah) antara ${names || "beberapa vendor"}. PDF tidak dapat dibuat, silakan simpan pekerjaan Anda menggunakan tombol EXPORT JSON.`);
+      e.push(`Barang #${n}: Harga terendah sama antara ${names || "beberapa vendor"}. Silakan pilih vendor pemenang pada kolom PEMENANG di bagian Rekap Harga.`);
     }
   });
 
@@ -2452,11 +2554,14 @@ function bindInputs() {
 
   if ($("previewBtn")) {
     $("previewBtn").onclick = () => {
-      const hasTie = state.items.some(it => getWinner(it, state.vendors).isTie);
-      if (hasTie) {
+      const hasUnresolvedTie = state.items.some(it => {
+        const winner = getDisplayWinner(it, state.vendors, state.procurementType);
+        return winner.isTie && !winner.isResolved;
+      });
+      if (hasUnresolvedTie) {
         if ($("previewColumn")) $("previewColumn").style.display = "none";
         if ($("mainLayout")) $("mainLayout").classList.add("mode-input");
-        showError("Terdapat warning harga seri (sama murah). Preview & pembuatan PDF tidak dapat dilakukan. Silakan simpan pekerjaan Anda menggunakan tombol EXPORT JSON.");
+        showError("Masih ada harga terendah yang sama dan belum dipilih pemenangnya. Silakan pilih vendor pada kolom PEMENANG di bagian Rekap Harga.");
         if ($("errors")) $("errors").scrollIntoView({ behavior: "smooth", block: "start" });
         return;
       }
