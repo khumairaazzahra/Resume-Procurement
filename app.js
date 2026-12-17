@@ -1214,18 +1214,6 @@ function renderPriceRows() {
        `;
     }).join("");
 
-    // Jika beberapa vendor memiliki harga terendah yang sama, buyer dapat memilih pemenang.
-    const winnerOptions = winnerInfo.tiedIndices || [];
-    const winnerControlHtml = winnerInfo.isTie
-      ? `<div style="min-width:175px;">
-          <select data-manual-winner="${i}" aria-label="Pilih vendor pemenang untuk baris ${i + 1}" style="width:100%; padding:6px; border:1px solid ${winnerInfo.isResolved ? "#86efac" : "#f87171"}; border-radius:5px; background:var(--surface); color:var(--ink); font-size:11px;">
-            <option value="" disabled ${!winnerInfo.isResolved ? "selected" : ""}>Pilih vendor pemenang</option>
-            ${winnerOptions.map(idx => `<option value="${idx}" ${winnerInfo.isResolved && idx === winnerInfo.index ? "selected" : ""}>${esc((state.vendors[idx] || "").trim() || `Vendor ${idx + 1}`)}</option>`).join("")}
-          </select>
-          <small style="display:block; margin-top:4px; color:${winnerInfo.isResolved ? "#15803d" : "#b91c1c"}; font-size:10px;">${winnerInfo.isResolved ? "Pemenang telah dipilih" : "Wajib pilih salah satu vendor"}</small>
-        </div>`
-      : `<span style="font-size:11px; color:var(--muted);">${winnerInfo.price > 0 ? esc((winnerInfo.name || "").trim() || `Vendor ${winnerInfo.index + 1}`) : "-"}</span>`;
-
     let statusLastPOHtml = isRepeat ? "" : `
     <td style="text-align:center; vertical-align:middle; min-width:80px;">
        <label style="cursor:pointer; font-weight:600; font-size:11px; display:flex; align-items:center; justify-content:center; gap:5px;"><input type="checkbox" data-po-toggle="${i}" ${it.hasLastPO ? "checked" : ""} style="width:14px; height:14px; margin:0; cursor:pointer;"> Ada</label>
@@ -1245,7 +1233,6 @@ function renderPriceRows() {
         ${statusLastPOHtml}
         ${lastPOHtml}
         ${vendorCells}
-        <td style="text-align:center; min-width:150px;">${winnerControlHtml}</td>
       </tr>
     `;
   }).join("");
@@ -1268,7 +1255,6 @@ function renderPriceRows() {
             ${isRepeat ? "" : `<th rowspan="2" style="text-align:center; min-width:90px;">STATUS<br>LAST PO</th>`}
             <th colspan="3" style="text-align:center;" title="Ketik manual atau gunakan kalender">LAST PO<br>(jika ada)<br><span style="font-size:9px; font-weight:normal; text-transform:none;">(Tanggal: Ketik/Kalender)</span></th>
             ${vendorHeaders}
-            <th rowspan="2" style="text-align:center; min-width:170px;">PEMENANG</th>
           </tr>
           <tr>
             <th style="text-align:center;">SATUAN</th>
@@ -1371,22 +1357,6 @@ function renderPriceRows() {
       let [i, vIdx] = el.dataset.priceVendor.split("-");
       let p = state.items[i].prices[vIdx];
       el.value = p ? idr(p) : "";
-      // Perbarui opsi pemenang setelah perubahan harga selesai diketik.
-      renderPriceRows();
-      renderPadiData();
-      sync();
-    });
-  });
-
-  container2.querySelectorAll("[data-manual-winner]").forEach(el => {
-    el.addEventListener("change", () => {
-      const itemIndex = Number(el.dataset.manualWinner);
-      if (el.value === "") return;
-      const selectedVendor = Number(el.value);
-      const winner = getWinner(state.items[itemIndex], state.vendors);
-      if (winner.tiedIndices.includes(selectedVendor)) {
-        state.items[itemIndex].manualWinnerIdx = selectedVendor;
-      }
       renderPriceRows();
       renderPadiData();
       sync();
@@ -1411,7 +1381,6 @@ function sync() {
 
     let tieBlocksHtml = "";
     let hasTie = false;
-    let hasUnresolvedTie = false;
 
     const rows = state.items.map((it, i) => {
       const q = num(it.qty), valuation = num(it.valuationPrice);
@@ -1423,7 +1392,6 @@ function sync() {
 
       if (winner.isTie && winner.tiedIndices.length > 1) {
         hasTie = true;
-        if (!winner.isResolved) hasUnresolvedTie = true;
 
         const itemCode = String(it.item || "").trim();
         const noPrCode = String(it.noPr || "").trim();
@@ -1655,7 +1623,7 @@ function validate() {
     const winner = getWinner(it, d.vendors);
     if (winner.isTie && !winner.isResolved) {
       let names = winner.tiedNames.filter(name => name.trim() !== "").join(" dan ");
-      e.push(`Barang #${n}: Harga terendah sama antara ${names || "beberapa vendor"}. Silakan pilih vendor pemenang pada kolom PEMENANG di bagian Rekap Harga.`);
+      e.push(`Barang #${n}: Harga terendah sama antara ${names || "beberapa vendor"}. Silakan pilih vendor pemenang pada kotak peringatan harga seri di bawah tabel Rekap Harga.`);
     }
   });
 
@@ -2561,7 +2529,7 @@ function bindInputs() {
       if (hasUnresolvedTie) {
         if ($("previewColumn")) $("previewColumn").style.display = "none";
         if ($("mainLayout")) $("mainLayout").classList.add("mode-input");
-        showError("Masih ada harga terendah yang sama dan belum dipilih pemenangnya. Silakan pilih vendor pada kolom PEMENANG di bagian Rekap Harga.");
+        showError("Masih ada harga terendah yang sama dan belum dipilih pemenangnya. Silakan pilih vendor pada kotak peringatan harga seri di bawah tabel Rekap Harga.");
         if ($("errors")) $("errors").scrollIntoView({ behavior: "smooth", block: "start" });
         return;
       }
